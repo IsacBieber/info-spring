@@ -171,7 +171,7 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
     { source_id: "s1", kind: "会话", locator: "生成器原文", text: SOURCE_TEXT, previous_source_id: null },
   ];
   const events: NewEvent[] = [];
-  const records = new Map<string, { parent: string | null; keys: string[]; root: boolean; valid: boolean; versions: { semantic: number; position: number; content: number } }>();
+  const records = new Map<string, { parent: string | null; keys: string[]; root: boolean; valid: boolean; contentVersion: number; versions: { semantic: number; position: number; content: number } }>();
   const relations = new Map<string, { type: string; from: string; to: string }>();
   let nextRecord = 1;
   let nextRelation = 1;
@@ -205,7 +205,7 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
   while (events.length < count) {
     const recordIds = [...records.entries()].filter(([, info]) => info.valid).map(([id]) => id);
     const roll = random();
-    if (recordIds.length === 0 || roll < 0.22) {
+    if (recordIds.length === 0 || roll < 0.2) {
       const id = `g${nextRecord}`;
       nextRecord += 1;
       const isRoot = random() < 0.25;
@@ -232,10 +232,10 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
             : {}),
         },
       });
-      records.set(id, { parent, keys, root: isRoot, valid: true, versions: { semantic: 1, position: 1, content: 1 } });
+      records.set(id, { parent, keys, root: isRoot, valid: true, contentVersion: 1, versions: { semantic: 1, position: 1, content: 1 } });
       continue;
     }
-    if (roll < 0.45) {
+    if (roll < 0.4) {
       // 修订
       const id = pick(recordIds);
       const info = records.get(id);
@@ -267,9 +267,10 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
         });
         info.keys.push(kp);
       }
+      if (info !== undefined) info.contentVersion += 1;
       continue;
     }
-    if (roll < 0.58) {
+    if (roll < 0.52) {
       // 移动
       const id = pick(recordIds);
       const forbidden = descendants(id);
@@ -286,7 +287,7 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
       if (info !== undefined) info.parent = newParent;
       continue;
     }
-    if (roll < 0.72) {
+    if (roll < 0.64) {
       // 关系
       if (relations.size > 0 && random() < 0.4) {
         const relationId = pick([...relations.keys()]);
@@ -314,7 +315,7 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
       }
       continue;
     }
-    if (roll < 0.8) {
+    if (roll < 0.76) {
       // 决定标记
       const id = pick(recordIds);
       events.push({
@@ -325,11 +326,35 @@ export function generatePEvents(seed: number, count: number): GeneratedSequence 
       });
       continue;
     }
-    if (roll < 0.9) {
+    if (roll < 0.84) {
+      // 复核判断：同一内容版本上，由另一个模型判（制造起点）
+      const id = pick(recordIds);
+      const info = records.get(id);
+      if (info === undefined) continue;
+      const verdict = pick(["一致", "有误", "不确定"] as const);
+      events.push({
+        type: "judgment_recorded",
+        actor: "agent:reviewer",
+        at: at(seq++),
+        payload: {
+          record_id: id,
+          content_version: info.contentVersion,
+          run_id: "run1",
+          verdict,
+          key_points: [],
+          uncited: [],
+          note: "",
+        },
+      });
+      continue;
+    }
+    if (roll < 0.92) {
       // 更新根的现状
       const rootIds = roots();
       if (rootIds.length === 0) continue;
       const id = pick(rootIds);
+      const info = records.get(id);
+      if (info !== undefined) info.contentVersion += 1;
       events.push({
         type: "root_state_updated",
         actor: "agent:gen",

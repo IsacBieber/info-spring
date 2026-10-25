@@ -176,6 +176,58 @@ CREATE TABLE IF NOT EXISTS d_p9_quote_ranges (
 CREATE INDEX IF NOT EXISTS idx_p9_source ON d_p9_quote_ranges(source_id, start);
 
 -- ---------------------------------------------------------------------------
+-- 状态类 S1–S6（存；事件与派生值 3.3）
+-- ---------------------------------------------------------------------------
+
+-- S1 未解决矛盾数（矛盾关系两端各加一；撤回减一；一端被取代后不再算未解决）
+CREATE TABLE IF NOT EXISTS d_s1_contradictions (
+  record_id       TEXT PRIMARY KEY,
+  unresolved_count INTEGER NOT NULL
+);
+
+-- S2 是否起点（当前内容版本最近一次判断为“一致”，且判断者不是这一版的作者）
+CREATE TABLE IF NOT EXISTS d_s2_startpoints (
+  record_id      TEXT PRIMARY KEY,
+  is_start       INTEGER NOT NULL,
+  content_version INTEGER NOT NULL,     -- 当前内容版本
+  content_author TEXT NOT NULL,         -- 产生当前内容版本的执行者
+  judged_version INTEGER,               -- 最近一次判断针对的内容版本（没有判断为 NULL）
+  judged_verdict TEXT,                  -- 一致 / 有误 / 不确定
+  judged_by      TEXT                   -- 判断者（actor）
+);
+
+-- S3 是否有依据 + 依据父节点（依据树；is_start 的记录 evidence_parent 为 NULL）
+CREATE TABLE IF NOT EXISTS d_s3_evidence (
+  record_id      TEXT PRIMARY KEY,
+  has_evidence   INTEGER NOT NULL,
+  evidence_parent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_s3_parent ON d_s3_evidence(evidence_parent);
+
+-- S4 待复核：最近一次被标“查”的 seq、最近一次复核判断的 seq；前者大于后者即待复核
+CREATE TABLE IF NOT EXISTS d_s4_review_todo (
+  record_id        TEXT PRIMARY KEY,
+  last_checked_seq INTEGER NOT NULL,
+  last_judged_seq  INTEGER NOT NULL
+);
+
+-- S5 当前版本是否已查
+CREATE TABLE IF NOT EXISTS d_s5_checked (
+  record_id TEXT PRIMARY KEY,
+  checked   INTEGER NOT NULL
+);
+
+-- S6 最近活动时间：每条记录一个 seq，每棵树一个 seq
+CREATE TABLE IF NOT EXISTS d_s6_activity (
+  record_id TEXT PRIMARY KEY,
+  last_seq  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS d_s6_tree_activity (
+  root_id  TEXT PRIMARY KEY,
+  last_seq INTEGER NOT NULL
+);
+
+-- ---------------------------------------------------------------------------
 -- 派生表的摘要（4.4：多重集合加法哈希 + 每张表 256 个分桶）
 -- bucket = -1 是整张表的行数与摘要；0..255 是分桶。
 -- ---------------------------------------------------------------------------

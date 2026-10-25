@@ -1,4 +1,4 @@
-# Info Spring 重新设计
+﻿# Info Spring 重新设计
 
 **这是在做什么：** Info Spring 的重构工作区。前端、后端、设计文档和原型都在这里。
 
@@ -42,11 +42,12 @@ bun test
 bun run typecheck
 ```
 
-当前进度：**M0、M1、M2 已完成**。
+当前进度：**M0、M1、M2、M3 已完成**。
 
 - M0：仓库骨架、`shared/layout.json`、全部错误码（T-60）
 - M1：`shared/text.ts` 文字处理（计数与字宽、切句、规范化、引文查找、机械抽取、指纹；T-01–T-06）
 - M2：存储层（建表与只追加触发器、写入事务、基础投影 P1–P9、全量重放、多重集合摘要；T-10–T-13、T-20 的 P 部分）
+- M3：状态类 S1–S6、变化矩阵 66 格、依据树；增量 = 参考实现 = 批量重放（T-20–T-24）
 
 之后按实现方案第 8 节（M0–M13）逐个里程碑做，每个里程碑在单独分支上提交。
 
@@ -73,4 +74,5 @@ bun run typecheck
 - 正式副本在 GitHub：<https://github.com/IsacBieber/info-spring-rewrite>（私有）。**以远程为准**；Windows 本地这份只用于查看和预览，要用先 `git pull`，不要两边同时改。
 - 默认分支 `main`。每个里程碑一个分支、一个 PR（实现方案第 9 节）；PR 说明里列规则编号和测试编号，模板见 `.github/pull_request_template.md`。
 - 服务器首次 clone 私有仓库需要读权限：配一把 SSH 部署密钥，或用带 `repo` 权限的访问令牌。
+
 

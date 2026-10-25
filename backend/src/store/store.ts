@@ -19,6 +19,7 @@ import type {
 } from "../../../shared/schema/events";
 import { eventIdForSeq } from "../../../shared/schema/events";
 import { P_TABLES, applyProjection, type ProjectionContext } from "../domain/projections/p";
+import { S_TABLES, applyState, computeStateBatch, eventTouchedRecords, markReviewTodo } from "../domain/state/s";
 import {
   ProjectionHasher,
   formatDigest,
@@ -32,7 +33,10 @@ import {
 } from "./hash";
 
 const SCHEMA_PATH = join(import.meta.dir, "schema.sql");
-const SCHEMA_VERSION = "1";
+const SCHEMA_VERSION = "2";
+
+/** P1–P9 + S1–S6：全部要维护摘要、参与重放比较的派生表。 */
+export const DERIVED_TABLES: readonly TableMeta[] = [...P_TABLES, ...S_TABLES];
 
 /** 写入事务里可以被测试注入异常的位置。 */
 export const APPEND_STEPS = ["insert-events", "apply-projections", "update-hashes"] as const;
@@ -74,26 +78,28 @@ export interface VerifyReport {
 }
 
 function tableMeta(name: string): TableMeta {
-  const meta = P_TABLES.find((candidate) => candidate.name === name);
+  const meta = DERIVED_TABLES.find((candidate) => candidate.name === name);
   if (meta === undefined) throw new Error(`没有这张派生表：${name}`);
   return meta;
 }
 
 function migrate(db: Database): void {
-  const hasKv = db
-    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'")
-    .get() as { name: string } | null;
-  if (hasKv === null) {
-    db.exec(readFileSync(SCHEMA_PATH, "utf8"));
-    db.query("INSERT INTO kv (key, value) VALUES ('schema_version', ?)").run(SCHEMA_VERSION);
-    return;
-  }
+  // 开发期：schema.sql 全部是 CREATE ... IF NOT EXISTS，直接幂等地补齐。
+  // 正式的有编号迁移与迁移前备份在 M11（I2）。
+  db.exec(readFileSync(SCHEMA_PATH, "utf8"));
   const version = db
     .query("SELECT value FROM kv WHERE key = 'schema_version'")
     .get() as { value: string } | null;
-  if (version === null || version.value !== SCHEMA_VERSION) {
-    throw new Error(`库的结构版本是 ${version?.value ?? "未知"}，程序需要 ${SCHEMA_VERSION}（升级迁移在 M11）`);
+  if (version === null) {
+    db.query("INSERT INTO kv (key, value) VALUES ('schema_version', ?)").run(SCHEMA_VERSION);
+    return;
   }
+  if (version.value === SCHEMA_VERSION) return;
+  if (Number(version.value) < Number(SCHEMA_VERSION)) {
+    db.query("UPDATE kv SET value = ? WHERE key = 'schema_version'").run(SCHEMA_VERSION);
+    return;
+  }
+  throw new Error(`库的结构版本是 ${version.value}，程序需要 ${SCHEMA_VERSION}（升级迁移在 M11）`);
 }
 
 export class Store {
@@ -103,7 +109,7 @@ export class Store {
     readonly db: Database,
     readonly path: string,
   ) {
-    this.hasher = new ProjectionHasher(db, P_TABLES);
+    this.hasher = new ProjectionHasher(db, DERIVED_TABLES);
   }
 
   /** 打开（或新建）一个库。 */
@@ -198,7 +204,7 @@ export class Store {
   /** 派生表的全部行（按行内容排序，方便逐行比较）。 */
   dumpTables(): Record<string, TableRow[]> {
     const dumped: Record<string, TableRow[]> = {};
-    for (const meta of P_TABLES) {
+    for (const meta of DERIVED_TABLES) {
       const rows = this.db.query(`SELECT * FROM ${meta.name}`).all() as TableRow[];
       rows.sort((left, right) =>
         JSON.stringify(rowValues(meta, left)).localeCompare(JSON.stringify(rowValues(meta, right))),
@@ -280,9 +286,11 @@ export class Store {
       options.onStep?.("insert-events");
 
       // 2. 基础投影 P1–P9
-      const ctx: ProjectionContext = { db: this.db, hashOps: [] };
+      const ctx: ProjectionContext = { db: this.db, hashOps: [], notes: {} };
       for (const event of stored) {
+        for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
         applyProjection(ctx, event);
+        applyState(ctx, event);
       }
       options.onStep?.("apply-projections");
 
@@ -313,10 +321,17 @@ export class Store {
         source.previous_source_id,
       );
     }
-    const ctx: ProjectionContext = { db: replay.db, hashOps: [] };
-    for (const event of this.readEvents()) {
+    const events = this.readEvents();
+    const ctx: ProjectionContext = { db: replay.db, hashOps: [], notes: {} };
+    // “触及”的记录要在事件当时的状态下取（移动事件的旧父不在 payload 里），先记下来。
+    const touchedBySeq = new Map<number, readonly string[]>();
+    for (const event of events) {
+      for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
       applyProjection(ctx, event);
+      touchedBySeq.set(event.seq, eventTouchedRecords(ctx, event));
+      markReviewTodo(ctx, event);
     }
+    computeStateBatch(ctx, events, touchedBySeq);
     replay.hasher.apply(ctx.hashOps);
     return replay;
   }
@@ -336,7 +351,7 @@ export class Store {
     const replay = this.buildReplay();
     try {
       const digests: Record<string, TableDigest> = {};
-      for (const meta of P_TABLES) {
+      for (const meta of DERIVED_TABLES) {
         const scanned = scanTableDigests(replay.db, meta);
         digests[meta.name] = {
           table: meta.name,
@@ -361,7 +376,7 @@ export class Store {
     const hashMismatches: BucketMismatch[] = [];
     const replayMismatches: BucketMismatch[] = [];
 
-    for (const meta of P_TABLES) {
+    for (const meta of DERIVED_TABLES) {
       const diskScan = scanTableDigests(this.db, meta);
       const replayScan = scanTableDigests(replay.db, meta);
       const storedTotal = this.hasher.total(meta);
@@ -486,3 +501,4 @@ function differingKeysInBucket(
 function sha256HexForBucket(input: string): string {
   return new Bun.CryptoHasher("sha256").update(input, "utf8").digest("hex");
 }
+

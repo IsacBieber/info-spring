@@ -88,6 +88,8 @@ export const P_TABLES: readonly TableMeta[] = [P1, P2, P3, P4, P5, P6, P7, P8, P
 export interface ProjectionContext {
   readonly db: Database;
   readonly hashOps: HashOp[];
+  /** 本条事件写投影时留下的临时信息（例如被撤回关系的两端），供状态类使用。 */
+  readonly notes: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------
@@ -318,6 +320,19 @@ export function applyProjection(ctx: ProjectionContext, event: StoredEvent): voi
         : String(moved.new_parent_id);
       const record = getRowByPk(ctx, P1, { record_id: recordId });
       if (record === null) throw new Error(`移动的记录不存在：${recordId}`);
+      ctx.notes["oldParentId"] = record["parent_id"];
+      // 成环检查（规则 B7）：从新父节点沿父指针往上走，路径上不能有自己。
+      {
+        let cursor = newParent;
+        const seen = new Set<string>();
+        while (cursor !== null && !seen.has(cursor)) {
+          if (cursor === recordId) throw new Error("CYCLE：不能把记录移到自己的后代下");
+          seen.add(cursor);
+          const parentRow = getRowByPk(ctx, P1, { record_id: cursor });
+          const next = parentRow === null ? null : parentRow["parent_id"];
+          cursor = typeof next === "string" ? next : null;
+        }
+      }
       const isRoot = newParent === null && hasRootState(record) ? 1 : 0;
       putRow(ctx, P1, { ...record, parent_id: newParent, is_root: isRoot });
       if (newParent === null) {
@@ -390,6 +405,12 @@ export function applyProjection(ctx: ProjectionContext, event: StoredEvent): voi
       const relationId = String((payload as { relation_id?: unknown }).relation_id ?? "");
       const relation = getRowByPk(ctx, P7, { relation_id: relationId });
       if (relation === null) throw new Error(`撤回的关系不存在：${relationId}`);
+      ctx.notes["removedRelation"] = {
+        relation_id: relationId,
+        type: relation["type"],
+        from_id: relation["from_id"],
+        to_id: relation["to_id"],
+      };
       bumpVersions(ctx, String(relation["from_id"] ?? ""), { semantic: 1 });
       bumpVersions(ctx, String(relation["to_id"] ?? ""), { semantic: 1 });
       deleteRows(ctx, P7, "relation_id = ?", [relationId]);
@@ -485,3 +506,4 @@ function addKeyPoint(keyPoints: readonly KeyPoint[], value: unknown): KeyPoint {
   };
   return keyPoint;
 }
+

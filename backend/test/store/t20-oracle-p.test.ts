@@ -9,9 +9,27 @@ import { describe, expect, test } from "bun:test";
 import { P_TABLES } from "../../src/domain/projections/p";
 import { asStoredEvents, generatePEvents } from "../fixtures/scenario";
 import { computeOracle } from "../oracle/p";
+import { computeStateOracle } from "../oracle/s";
 import { openTempStore } from "./helpers";
 
 const TABLE_NAMES = P_TABLES.map((meta) => meta.name);
+
+const S_TABLE_NAMES = [
+  "d_s1_contradictions",
+  "d_s2_startpoints",
+  "d_s3_evidence",
+  "d_s4_review_todo",
+  "d_s5_checked",
+  "d_s6_activity",
+  "d_s6_tree_activity",
+] as const;
+
+/** S3 的父节点是实现细节（4.4：只比“有依据”的集合，父节点另外查不变量）。 */
+function evidenceFlags(rows: readonly Record<string, unknown>[] | undefined): string[] {
+  return (rows ?? [])
+    .map((row) => `${String(row["record_id"] ?? "")}:${String(row["has_evidence"] ?? "")}`)
+    .sort();
+}
 
 /** 行归一化：列名排序、行按内容排序，只比较内容不比较顺序。 */
 function normalizedRows(rows: readonly Record<string, unknown>[] | undefined): string[] {
@@ -35,9 +53,29 @@ describe("T-20 增量 = 参考实现（P1–P9）", () => {
           const nextEvent = generated.events[index];
           if (nextEvent === undefined) break;
           store.appendEvents([nextEvent]);
-          const oracle = computeOracle(stored.slice(0, index + 1), generated.sources);
+          const prefix = stored.slice(0, index + 1);
+          const oracle = { ...computeOracle(prefix, generated.sources), ...computeStateOracle(prefix, generated.sources) };
           const actual = store.dumpTables();
           for (const table of TABLE_NAMES) {
+            const actualRows = normalizedRows(actual[table]);
+            const oracleRows = normalizedRows(oracle[table]);
+            if (JSON.stringify(actualRows) !== JSON.stringify(oracleRows)) {
+              throw new Error(
+                `种子 ${seed} 第 ${index + 1} 条事件后 ${table} 不一致\n库：${JSON.stringify(actualRows)}\n参考：${JSON.stringify(oracleRows)}`,
+              );
+            }
+          }
+          for (const table of S_TABLE_NAMES) {
+            if (table === "d_s3_evidence") {
+              const actualFlags = evidenceFlags(actual[table]);
+              const oracleFlags = evidenceFlags(oracle[table]);
+              if (JSON.stringify(actualFlags) !== JSON.stringify(oracleFlags)) {
+                throw new Error(
+                  `种子 ${seed} 第 ${index + 1} 条事件后 ${table} 不一致\n库：${JSON.stringify(actualFlags)}\n参考：${JSON.stringify(oracleFlags)}`,
+                );
+              }
+              continue;
+            }
             const actualRows = normalizedRows(actual[table]);
             const oracleRows = normalizedRows(oracle[table]);
             if (JSON.stringify(actualRows) !== JSON.stringify(oracleRows)) {
