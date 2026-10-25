@@ -21,6 +21,7 @@ function expectedIndexes(state: LibraryState): Record<string, Array<[string, str
     children: build((index) => records.forEach((record) => record.parent !== null && index.add(record.parent, record.id))),
     supportOut: build((index) => relations.filter((relation) => relation.type === "支持").forEach((relation) => index.add(relation.from, relation.id))),
     supportIn: build((index) => relations.filter((relation) => relation.type === "支持").forEach((relation) => index.add(relation.to, relation.id))),
+    relationsOf: build((index) => relations.forEach((relation) => (index.add(relation.from, relation.id), index.add(relation.to, relation.id)))),
     contradictionsOf: build((index) => relations.filter((relation) => relation.type === "矛盾").forEach((relation) => (index.add(relation.from, relation.id), index.add(relation.to, relation.id)))),
     basisOf: build((index) => records.forEach((record) => (record.basis ?? []).forEach((ref) => index.add(ref.record_id, record.id)))),
     citers: build((index) => records.forEach((record) => record.keyPoints.forEach((keyPoint) => keyPoint.cite !== undefined && index.add(keyPoint.cite.source_id, record.id)))),
@@ -33,7 +34,7 @@ function expectedIndexes(state: LibraryState): Record<string, Array<[string, str
 }
 
 function actualIndexes(state: LibraryState): Record<string, Array<[string, string[]]>> {
-  const names = ["children", "supportOut", "supportIn", "contradictionsOf", "basisOf", "citers", "evidenceChildren", "rangesBySource", "titles", "abbreviations", "search"] as const;
+  const names = ["children", "supportOut", "supportIn", "relationsOf", "contradictionsOf", "basisOf", "citers", "evidenceChildren", "rangesBySource", "titles", "abbreviations", "search"] as const;
   return Object.fromEntries(names.map((name) => [name, (state[name] as Index).entries()]));
 }
 

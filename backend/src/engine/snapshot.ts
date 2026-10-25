@@ -20,6 +20,7 @@ interface SnapshotData {
     readonly proposals: Array<EventOf<"proposal_submitted">>;
     readonly decisions: Array<EventOf<"review_decided">>;
     readonly undone: string[];
+    readonly watch: Array<[string, Array<{ seq: number; via: string | null; position: boolean }>]>;
   };
 }
 
@@ -38,6 +39,7 @@ export function serializeState(state: LibraryState): Uint8Array {
       proposals: [...state.review.proposals.values()],
       decisions: state.review.decisions,
       undone: [...state.review.undone],
+      watch: [...state.review.watch.entries()],
     },
   };
   return gzipSync(Buffer.from(JSON.stringify(data), "utf8"));
@@ -58,6 +60,8 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
   }
   for (const relation of data.relations) {
     state.relations.set(relation.id, relation);
+    state.relationsOf.add(relation.from, relation.id);
+    state.relationsOf.add(relation.to, relation.id);
     if (relation.type === "支持") {
       state.supportOut.add(relation.from, relation.id);
       state.supportIn.add(relation.to, relation.id);
@@ -80,5 +84,6 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
   for (const proposal of data.review.proposals) state.review.proposals.set(proposal.payload.proposal_id, proposal);
   state.review.decisions.push(...data.review.decisions);
   for (const id of data.review.undone) state.review.undone.add(id);
+  for (const [id, changes] of data.review.watch) state.review.watch.set(id, changes);
   return state;
 }

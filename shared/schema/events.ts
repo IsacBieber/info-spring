@@ -155,7 +155,8 @@ export interface ProposalSubmittedPayload {
   readonly proposal_id: string;
   readonly run_id: string;
   readonly target: string;
-  readonly event: Record<string, unknown>;
+  readonly event: { readonly type: string; readonly payload: Record<string, unknown> };
+  readonly events?: ReadonlyArray<{ readonly type: string; readonly payload: Record<string, unknown> }>;
   readonly base_versions: Record<string, number>;
   readonly summary: string;
   readonly reason: string;

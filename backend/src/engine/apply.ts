@@ -162,6 +162,7 @@ function createRecord(state: LibraryState, event: EventOf<"record_created">): vo
     marked: false,
     contradictions: 0,
     contentAuthor: event.actor,
+    contentVia: event.via,
     judgedVersion: null,
     verdict: null,
     judge: null,
@@ -192,6 +193,8 @@ function addRelation(state: LibraryState, event: EventOf<"relation_added">): voi
   const [from, to] = undirected && payload.from > payload.to ? [payload.to, payload.from] : [payload.from, payload.to];
   const relation: Relation = { id: payload.relation_id, type: payload.type, from, to, reason: payload.reason, cite: payload.cite, addedSeq: event.seq };
   state.relations.set(relation.id, relation);
+  state.relationsOf.add(from, relation.id);
+  state.relationsOf.add(to, relation.id);
   if (relation.type === "支持") {
     state.supportOut.add(from, relation.id);
     state.supportIn.add(to, relation.id);
@@ -208,6 +211,8 @@ function addRelation(state: LibraryState, event: EventOf<"relation_added">): voi
 
 function withdrawRelation(state: LibraryState, relation: Relation, seq: number): void {
   state.relations.delete(relation.id);
+  state.relationsOf.delete(relation.from, relation.id);
+  state.relationsOf.delete(relation.to, relation.id);
   state.supportOut.delete(relation.from, relation.id);
   state.supportIn.delete(relation.to, relation.id);
   state.contradictionsOf.delete(relation.from, relation.id);
@@ -256,6 +261,33 @@ function directionRecords(state: LibraryState, event: TypedEvent, direction: Dir
   }
 }
 
+/** 记下被评审改动盯着的记录这次被改了（语义变化或移动）。 */
+function noteChanges(state: LibraryState, event: TypedEvent, centers: readonly string[], withdrawn: Relation | null): void {
+  if (state.review.watch.size === 0) return;
+  let changed: readonly string[] = [];
+  let position = false;
+  switch (event.type) {
+    case "record_moved":
+      changed = [event.payload.record_id];
+      position = true;
+      break;
+    case "content_revised":
+    case "root_state_updated":
+    case "decision_marked":
+    case "decision_unmarked":
+    case "record_superseded":
+    case "relation_added":
+      changed = centers;
+      break;
+    case "relation_withdrawn":
+      changed = withdrawn === null ? [] : [withdrawn.from, withdrawn.to];
+      break;
+    default:
+      return;
+  }
+  for (const id of changed) state.review.watch.get(id)?.push({ seq: event.seq, via: event.via, position });
+}
+
 /** 套用一条事件。事件必须是合法的（检查在写入前做过）；不合法就抛错，调用方按“库坏了”处理。 */
 export function apply(state: LibraryState, event: TypedEvent): void {
   const seq = event.seq;
@@ -284,6 +316,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       record.semantic += 1;
       record.content += 1;
       record.contentAuthor = event.actor;
+      record.contentVia = event.via;
       record.checked = event.via !== null; // E4：评审接受的复核改动算已查
       record.lastSeq = seq;
       reindexCites(state, record, before);
@@ -360,6 +393,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       record.semantic += 1;
       record.content += 1;
       record.contentAuthor = event.actor;
+      record.contentVia = event.via;
       record.checked = event.via !== null;
       record.lastSeq = seq;
       centers = [record.id];
@@ -385,6 +419,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       break;
     case "proposal_submitted":
       state.review.proposals.set(event.payload.proposal_id, event);
+      if (!state.review.watch.has(event.payload.target)) state.review.watch.set(event.payload.target, []);
       break;
     case "review_decided":
       state.review.decisions.push(event);
@@ -433,6 +468,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
     }
   }
 
+  noteChanges(state, event, centers, withdrawn);
   for (const id of recount) recountContradictions(state, id);
   for (const id of recount) evidenceChanged.add(id);
   markReviewTodo(state, event, centers, withdrawn);

@@ -1,0 +1,63 @@
+/**
+ * 薄入口（代码改进方案 3.1）：MCP 和命令行不碰库，只把调用转给常驻服务。
+ * 服务没在运行就把它拉起来（后台、和入口进程脱钩），等它就绪再转发。
+ * 执行者由入口决定：从 SPRING_MODEL 读模型名，没配置就拒绝写入（服务那边判断）。
+ */
+import { basename } from "node:path";
+import type { Entry } from "../ops/context";
+import type { DispatchResult } from "./dispatch";
+import { readServiceLock, type ServiceInfo } from "./service";
+
+const READY_TIMEOUT_MS = 10_000;
+
+export function agentActor(env: NodeJS.ProcessEnv = process.env): string {
+  const model = env["SPRING_MODEL"]?.trim() ?? "";
+  return `agent:${model}`;
+}
+
+/** 启动常驻服务的命令：单文件可执行就是它自己，开发时是 bun + 入口脚本。 */
+function serveCommand(): string[] {
+  const compiled = !/^bun(\.exe)?$/iu.test(basename(process.execPath));
+  return compiled ? [process.execPath, "serve"] : [process.execPath, Bun.main, "serve"];
+}
+
+async function healthy(info: ServiceInfo): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${info.port}/api/health`);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 确保服务在运行，返回它的地址和口令。 */
+export async function ensureService(home: string): Promise<ServiceInfo> {
+  const existing = readServiceLock(home);
+  if (existing !== null && (await healthy(existing))) return existing;
+  const child = Bun.spawn(serveCommand(), { env: { ...process.env, SPRING_HOME: home }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  child.unref();
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const info = readServiceLock(home);
+    if (info !== null && (await healthy(info))) return info;
+    await Bun.sleep(50);
+  }
+  throw new Error(`常驻服务 ${READY_TIMEOUT_MS / 1000} 秒内没有就绪（库目录 ${home}）`);
+}
+
+export interface RemoteCall {
+  readonly op: string;
+  readonly input: Record<string, unknown>;
+  readonly session?: string | null;
+}
+
+/** 把一次调用转给服务。 */
+export async function callService(home: string, entry: Entry, call: RemoteCall): Promise<DispatchResult> {
+  const info = await ensureService(home);
+  const response = await fetch(`http://127.0.0.1:${info.port}/rpc`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-spring-token": info.token },
+    body: JSON.stringify({ op: call.op, input: call.input, actor: agentActor(), entry, session: call.session ?? null }),
+  });
+  return (await response.json()) as DispatchResult;
+}

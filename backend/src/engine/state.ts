@@ -53,6 +53,8 @@ export interface RecordState {
   contradictions: number;
   // S2 起点
   contentAuthor: string;
+  /** 当前内容版本来自哪个被接受的改动（不是评审带进来的为 null；D5 的“你确认过”用）。 */
+  contentVia: string | null;
   judgedVersion: number | null;
   verdict: Verdict | null;
   judge: string | null;
@@ -142,6 +144,11 @@ export interface ReviewState {
   /** 按决定顺序（含被撤回的）。 */
   readonly decisions: EventOf<"review_decided">[];
   readonly undone: Set<string>;
+  /**
+   * 有改动待评审的记录，在改动提出之后被哪些事件改过（G11 判“需重新检查”）。
+   * 只记有改动指向的记录，规模受改动数限制。position 为真表示移动（看位置版本），否则是语义变化。
+   */
+  readonly watch: Map<string, Array<{ seq: number; via: string | null; position: boolean }>>;
 }
 
 export interface LibraryState {
@@ -155,6 +162,8 @@ export interface LibraryState {
   readonly supportOut: Index;
   readonly supportIn: Index;
   readonly contradictionsOf: Index;
+  /** 记录 → 它两端的全部关系（任何类型）。 */
+  readonly relationsOf: Index;
   /** 记录 → 以它为现状依据的根。 */
   readonly basisOf: Index;
   /** 原文 → 当前引着它的记录（不论有效与否）。 */
@@ -186,6 +195,7 @@ export function createState(): LibraryState {
     supportOut: new Index(),
     supportIn: new Index(),
     contradictionsOf: new Index(),
+    relationsOf: new Index(),
     basisOf: new Index(),
     citers: new Index(),
     evidenceChildren: new Index(),
@@ -196,7 +206,7 @@ export function createState(): LibraryState {
     search: new Index(),
     notes: new Map(),
     folders: new Map(),
-    review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set() },
+    review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set(), watch: new Map() },
   };
 }
 
