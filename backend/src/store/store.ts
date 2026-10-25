@@ -513,6 +513,10 @@ export class Store {
     return next;
   }
 
+  nextRunSequence(): number {
+    return this.nextCounter("seq.run");
+  }
+
   nextRecordId(): string {
     return `r${this.nextCounter("seq.record")}`;
   }

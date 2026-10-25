@@ -207,6 +207,15 @@ CREATE TABLE IF NOT EXISTS search_index (
 );
 CREATE INDEX IF NOT EXISTS idx_search_doc ON search_index(doc_kind, doc_id);
 
+-- 复核运行（F1–F4、F12）：同一时间只有一次未结束的复核；结束只改这一行，不是事件
+CREATE TABLE IF NOT EXISTS review_runs (
+  run_id       TEXT PRIMARY KEY,
+  scope        TEXT NOT NULL,          -- JSON：根 id 数组或 "全库"
+  base_seq     INTEGER NOT NULL,
+  started_seq  INTEGER NOT NULL,
+  finished_seq INTEGER                -- NULL = 还没结束
+);
+
 -- ---------------------------------------------------------------------------
 -- 状态类 S1–S6（存；事件与派生值 3.3）
 -- ---------------------------------------------------------------------------
