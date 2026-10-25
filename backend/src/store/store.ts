@@ -44,6 +44,8 @@ export type AppendStep = (typeof APPEND_STEPS)[number];
 
 export interface AppendOptions {
   readonly onStep?: (step: AppendStep) => void;
+  /** 和其它写入同一事务执行的附加动作（调用记录、幂等响应、问题等）。 */
+  readonly extraWrites?: (db: Database) => void;
 }
 
 export interface StoredSource {
@@ -297,6 +299,7 @@ export class Store {
       // 3. 摘要
       this.hasher.apply(ctx.hashOps satisfies readonly HashOp[]);
       options.onStep?.("update-hashes");
+      options.extraWrites?.(this.db);
     });
     run();
     return seqs;
@@ -461,6 +464,143 @@ export class Store {
       hashMismatches,
       replayMismatches,
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // 编号、令牌、调用记录、问题、幂等响应（M4 提交流水线用）
+  // -------------------------------------------------------------------------
+
+  /** 单调计数器（存在 kv 里；单写者，分配在事务外也安全）。 */
+  private nextCounter(key: string): number {
+    const row = this.db.query("SELECT value FROM kv WHERE key = ?").get(key) as
+      | { value: string }
+      | null;
+    const next = (row === null ? 0 : Number(row.value)) + 1;
+    this.db
+      .query("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, String(next));
+    return next;
+  }
+
+  nextRecordId(): string {
+    return `r${this.nextCounter("seq.record")}`;
+  }
+
+  nextRelationId(): string {
+    return `rel${this.nextCounter("seq.relation")}`;
+  }
+
+  nextQuestionId(): string {
+    return `q${this.nextCounter("seq.question")}`;
+  }
+
+  nextCallId(): string {
+    return `call${this.nextCounter("seq.call")}`;
+  }
+
+  nextTokenId(): string {
+    return `tok${this.nextCounter("seq.token")}`;
+  }
+
+  /** 发一个读取令牌（B4/B5 的输入）：记下这次读了哪些记录的哪个语义版本。 */
+  issueToken(reads: ReadonlyArray<{ record_id: string; semantic_version: number }>, at: string): string {
+    const token = this.nextTokenId();
+    this.db
+      .query("INSERT INTO tokens (token, ts, reads) VALUES (?, ?, ?)")
+      .run(token, at, JSON.stringify(reads));
+    return token;
+  }
+
+  /** 读令牌；不存在的令牌返回 null（B4：没读过就不许写）。 */
+  tokenReads(token: string): ReadonlyArray<{ record_id: string; semantic_version: number }> | null {
+    const row = this.db.query("SELECT reads FROM tokens WHERE token = ?").get(token) as
+      | { reads: string }
+      | null;
+    if (row === null) return null;
+    return JSON.parse(row.reads) as Array<{ record_id: string; semantic_version: number }>;
+  }
+
+  /** 调用记录（H1；被拒的调用也留）。 */
+  recordCall(input: {
+    call_id: string;
+    at: string;
+    entry: string;
+    op: string;
+    ok: boolean;
+    code: string | null;
+    question_id: string | null;
+    fingerprint: string | null;
+    attempts: number;
+  }): void {
+    this.db
+      .query(
+        "INSERT INTO calls (call_id, ts, entry, op, ok, code, question_id, fingerprint, attempts) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        input.call_id,
+        input.at,
+        input.entry,
+        input.op,
+        input.ok ? 1 : 0,
+        input.code,
+        input.question_id,
+        input.fingerprint,
+        input.attempts,
+      );
+  }
+
+  /** 幂等：同一请求编号的响应（B2/B3）。 */
+  findResponse(requestId: string): { fingerprint: string; result: string } | null {
+    return this.db
+      .query("SELECT fingerprint, result FROM responses WHERE request_id = ?")
+      .get(requestId) as { fingerprint: string; result: string } | null;
+  }
+
+  saveResponse(requestId: string, fingerprint: string, result: unknown, seq: number): void {
+    this.db
+      .query("INSERT INTO responses (request_id, fingerprint, result, seq) VALUES (?, ?, ?, ?)")
+      .run(requestId, fingerprint, JSON.stringify(result), seq);
+  }
+
+  createQuestion(input: {
+    code: string;
+    ask: string;
+    fingerprint: string;
+    at: string;
+    created_seq: number;
+  }): string {
+    const questionId = this.nextQuestionId();
+    this.db
+      .query(
+        "INSERT INTO questions (question_id, code, ask, fingerprint, at, created_seq, answered) VALUES (?, ?, ?, ?, ?, ?, 0)",
+      )
+      .run(questionId, input.code, input.ask, input.fingerprint, input.at, input.created_seq);
+    return questionId;
+  }
+
+  findQuestion(questionId: string): {
+    code: string;
+    ask: string;
+    at: string;
+    fingerprint: string;
+    answered: number;
+  } | null {
+    return this.db
+      .query("SELECT code, ask, at, fingerprint, answered FROM questions WHERE question_id = ?")
+      .get(questionId) as { code: string; ask: string; at: string; fingerprint: string; answered: number } | null;
+  }
+
+  markQuestionAnswered(questionId: string): void {
+    this.db.query("UPDATE questions SET answered = 1 WHERE question_id = ?").run(questionId);
+  }
+
+  /** 当前语义版本（B5 的版本守卫用）。 */
+  semanticVersion(recordId: string): number | null {
+    const row = this.db
+      .query("SELECT semantic_version FROM d_p2_versions WHERE record_id = ?")
+      .get(recordId) as { semantic_version: number } | null;
+    return row === null ? null : row.semantic_version;
   }
 }
 

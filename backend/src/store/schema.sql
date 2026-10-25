@@ -90,6 +90,29 @@ BEGIN SELECT RAISE(ABORT, 'rwsets 只追加：不许 UPDATE'); END;
 CREATE TRIGGER IF NOT EXISTS rwsets_no_delete BEFORE DELETE ON rwsets
 BEGIN SELECT RAISE(ABORT, 'rwsets 只追加：不许 DELETE'); END;
 
+-- 问人的问题（D3–D7；记录问题编号、操作指纹、原话是否已带回来）
+CREATE TABLE IF NOT EXISTS questions (
+  question_id TEXT PRIMARY KEY,
+  code        TEXT NOT NULL,
+  ask         TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,           -- 问人时那批操作的操作指纹（D7 用）
+  at          TEXT NOT NULL,           -- 是哪个 op 触发的（决定把回答放回哪个事件）
+  created_seq INTEGER NOT NULL,
+  answered    INTEGER NOT NULL DEFAULT 0
+);
+
+-- 幂等（B2/B3）：同一请求编号 + 指纹的响应
+CREATE TABLE IF NOT EXISTS responses (
+  request_id  TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  result      TEXT NOT NULL,           -- JSON：CommitResult
+  seq         INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS responses_no_update BEFORE UPDATE ON responses
+BEGIN SELECT RAISE(ABORT, 'responses 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS responses_no_delete BEFORE DELETE ON responses
+BEGIN SELECT RAISE(ABORT, 'responses 只追加：不许 DELETE'); END;
+
 -- ---------------------------------------------------------------------------
 -- 基础投影 P1–P9（存；写入事务里增量维护：事件与派生值 3.2）
 -- ---------------------------------------------------------------------------
