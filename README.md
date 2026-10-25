@@ -42,7 +42,7 @@ bun test
 bun run typecheck
 ```
 
-当前进度：**M0–M11 已完成**。
+当前进度：**M0–M12 已完成**。
 
 - M0：仓库骨架、`shared/layout.json`、全部错误码（T-60）
 - M1：`shared/text.ts` 文字处理（计数与字宽、切句、规范化、引文查找、机械抽取、指纹；T-01–T-06）
@@ -56,6 +56,8 @@ bun run typecheck
 - M9：常驻服务（lock/单写者/内部 HTTP）、CLI/MCP/网页共用一个 dispatch、15 个 MCP 工具与场景说明；T-70–T-74
 - M10：网页接口（shared/schema/api.ts 契约）、SSE 增量推送、只监听 127.0.0.1、网页不能改记录；T-80–T-82
 - M11：自检检查点（T-12/T-13）、备份/导出、设置、候选权重拟合（T-42）、读写集精确回滚闭包（T-57）
+- M12：`spring` 命令入口（setup/serve/web/mcp/guide/check/backup/export/<操作>）、单文件编译（T-95）、
+  `bun run build`、GitHub Release 工作流
 
 之后按实现方案第 8 节（M0–M13）逐个里程碑做，每个里程碑在单独分支上提交。
 

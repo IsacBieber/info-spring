@@ -11,8 +11,7 @@
  * C11 主题记录“详细内容要链接到子记录”的链接格式；C13 缩写的“同句括号解释”形态。
  * 这些在测试里按实现约定打，若与你的预期不同，改 C11/C13 两个函数即可。
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import LAYOUT_JSON from "../../../shared/layout.json";
 import { ERRORS, INTERNAL } from "../../../shared/schema/errors";
 import type { ErrorDetail, Question } from "../../../shared/schema/requests";
 import {
@@ -84,9 +83,7 @@ export class ReadSet {
   }
 }
 
-const LAYOUT = JSON.parse(
-  readFileSync(join(import.meta.dir, "../../../shared/layout.json"), "utf8"),
-) as {
+const LAYOUT = LAYOUT_JSON as {
   readerWidthPx: number;
   titleFontSizePx: number;
   bodyFontSizePx: number;

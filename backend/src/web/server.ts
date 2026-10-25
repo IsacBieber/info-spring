@@ -4,6 +4,7 @@
  * - 写接口只开放评审决定/回滚（网页不能改记录，4.3），要带服务口令；
  * - 写入后 publish() 给 SSE 订阅者推增量，带 since 的只拉变化部分。
  */
+import { join } from "node:path";
 import type { Store } from "../store/store";
 import { dispatch, readServiceLock } from "../service/service";
 
@@ -116,7 +117,12 @@ export class WebServer {
     if (path === "/api/timeline") return this.json(dispatch(this.store, "timeline", {}, at, "web"));
     if (path === "/api/health") return this.json({ ok: true });
 
-    // 静态文件在 M12 打包时内嵌前端产物；开发期返回 404 提示
+    // 静态文件：开发期从 frontend/dist 读；打包内嵌在 M12 收尾做
+    if (request.method === "GET" && !path.startsWith("/api")) {
+      const root = process.env["SPRING_WEB_ROOT"] ?? join(import.meta.dir, "../../../frontend/dist");
+      const file = Bun.file(join(root, path === "/" ? "index.html" : path));
+      if (await file.exists()) return new Response(file);
+    }
     return this.json({ ok: false, errors: [{ code: "NOT_FOUND", path }] }, 404);
   }
 

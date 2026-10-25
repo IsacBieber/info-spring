@@ -9,7 +9,9 @@
  * 每一步之后可以挂 onStep 钩子（测试 T-11 用它逐步注入异常，验证回滚）。
  */
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+// schema.sql 以文本形式内嵌，编译成单文件后也能建库
+// @ts-expect-error Bun 的 text import
+import SCHEMA_SQL from "./schema.sql" with { type: "text" };
 import { join } from "node:path";
 import type {
   EventType,
@@ -34,7 +36,7 @@ import {
   type TableRow,
 } from "./hash";
 
-const SCHEMA_PATH = join(import.meta.dir, "schema.sql");
+
 const SCHEMA_VERSION = "2";
 
 /** P1–P9 + S1–S6：全部要维护摘要、参与重放比较的派生表。 */
@@ -90,7 +92,7 @@ function tableMeta(name: string): TableMeta {
 function migrate(db: Database): void {
   // 开发期：schema.sql 全部是 CREATE ... IF NOT EXISTS，直接幂等地补齐。
   // 正式的有编号迁移与迁移前备份在 M11（I2）。
-  db.exec(readFileSync(SCHEMA_PATH, "utf8"));
+  db.exec(SCHEMA_SQL);
   const version = db
     .query("SELECT value FROM kv WHERE key = 'schema_version'")
     .get() as { value: string } | null;

@@ -7,7 +7,8 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --compile backend/src/cli/spring.ts --outfile dist/spring"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",
