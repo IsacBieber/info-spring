@@ -1,0 +1,54 @@
+{
+  "date": "2026-10-24",
+  "inputs": [
+    {
+      "id": "P1",
+      "original_filename": "知识库方案调研.md",
+      "package_path": "inputs/P1_知识库方案调研.md",
+      "bytes": 14147,
+      "sha256": "ac1f869e5a725628815895ec711aeeac189651adf03f4dcb3b8f73edf82f1892",
+      "read_scope": "本轮全文阅读；用于原始需求与第一轮调研口径。"
+    },
+    {
+      "id": "P2",
+      "original_filename": "2026-10-24-知识可靠性与证据约束调研.md",
+      "package_path": "inputs/P2_知识可靠性与证据约束调研.md",
+      "bytes": 31320,
+      "sha256": "8a60d30eab916c005e8d583691184d969ec9d40a43640b2ae323cedc095b64ce",
+      "read_scope": "本轮全文阅读；产品行为按其报告归属，不宣称本轮重新复现。"
+    },
+    {
+      "id": "T1",
+      "original_filename": "数学解答与证明.md",
+      "package_path": "inputs/T1_数学解答与证明.md",
+      "bytes": 43390,
+      "sha256": "649c6cea80f194c8984a68b9b1892f1e14c02970849f5a2bb73789904d7e59c0",
+      "read_scope": "本轮回看表示与接续关键章节；未重新审定全部证明或运行脚本。"
+    },
+    {
+      "id": "T2",
+      "original_filename": "统一理论与证明.md",
+      "package_path": "inputs/T2_统一理论与证明.md",
+      "bytes": 68310,
+      "sha256": "7a0bf076ad420814a57755e6ef640b980b542815208131aed80f56e188f6843a",
+      "read_scope": "本轮回看提取与双向审计等关键章节；使用后续报告的勘误，不把旧陈述独立恢复为结论。"
+    },
+    {
+      "id": "T3",
+      "original_filename": "统一理论第二版.md",
+      "package_path": "inputs/T3_统一理论第二版.md",
+      "bytes": 56411,
+      "sha256": "735cb71231142ab763739b2048096bfb98a1cc9387ffb400772d000e763920a1",
+      "read_scope": "本轮回看组合边界与简洁性关键章节；起点实例和假设按收敛版补齐。"
+    },
+    {
+      "id": "T4",
+      "original_filename": "理论收敛版.md",
+      "package_path": "inputs/T4_理论收敛版.md",
+      "bytes": 31733,
+      "sha256": "350b742630e35d627b69184529633de8b043d31c33bc97b30c70ea7751161b37",
+      "read_scope": "本轮完整重读；作为收敛基线，未重跑其验证包。"
+    }
+  ],
+  "source_scope": "用户上传资料和前序生成报告；不作为本轮独立实验结果。"
+}

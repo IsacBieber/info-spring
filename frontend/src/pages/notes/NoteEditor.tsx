@@ -1,0 +1,137 @@
+import { useEffect, useRef, useState } from "react"
+import { useCreateBlockNote } from "@blocknote/react"
+import { BlockNoteView } from "@blocknote/mantine"
+import { zh } from "@blocknote/core/locales"
+import type { PartialBlock } from "@blocknote/core"
+import "@blocknote/core/fonts/inter.css"
+import "@blocknote/mantine/style.css"
+import { NOTE_STARTERS, type Note } from "@/data/sample"
+import { noteSchema } from "@/lib/noteSchema"
+import { usePersistentState } from "@/lib/usePersistentState"
+import { cn } from "@/lib/utils"
+import { useData } from "@/state/data"
+import { useSettings } from "@/state/settings"
+import type { Ed } from "@/pages/notes/Toolbar"
+
+// 编辑器配色在 index.css 里直接引用全站令牌，这里只决定浅色还是深色
+
+// 从编辑器内容里数字数（中文按字、英文按词粗略计）
+function countChars(blocks: unknown[]): number {
+  let n = 0
+  const walk = (x: unknown) => {
+    if (typeof x === "string") return
+    if (Array.isArray(x)) return x.forEach(walk)
+    if (x && typeof x === "object") {
+      const o = x as Record<string, unknown>
+      if (o.type === "text" && typeof o.text === "string") n += o.text.replace(/\s/g, "").length
+      walk(o.content)
+      walk(o.children)
+    }
+  }
+  walk(blocks)
+  return n
+}
+
+export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; onReady: (e: Ed) => void }) {
+  const { notes, setNotes } = useData()
+  const { resolvedTheme } = useSettings()
+  const note = notes.find((n) => n.id === id)!
+  const [saved, setSaved] = useState(true)
+  const timer = useRef<number | undefined>(undefined)
+
+  const initial = (note.blocks as PartialBlock[] | undefined)?.length ? (note.blocks as PartialBlock[]) : (NOTE_STARTERS[id] as PartialBlock[] | undefined)
+  const editor = useCreateBlockNote({ schema: noteSchema, dictionary: zh, heading: { levels: [1, 2, 3, 4, 5, 6] }, initialContent: initial })
+  const width = usePaperWidth()
+  const [chars, setChars] = useState(() => countChars(editor.document))
+
+  useEffect(() => {
+    onReady(editor as unknown as Ed)
+  }, [editor, onReady])
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  const update = (patch: Partial<Note>) => {
+    setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, ...patch, updated: "刚刚" } : n)))
+    setSaved(false)
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setSaved(true), 600)
+  }
+
+  return (
+    <div className="flex min-h-full flex-col">
+      <div className="relative mx-auto w-full flex-1 px-4 pt-10 pb-16 md:px-6" style={{ maxWidth: width.value }}>
+        <WidthHandle side="left" width={width} />
+        <WidthHandle side="right" width={width} />
+        <div className="px-[54px]">
+          <div className="h-5 text-meta text-muted-foreground">{path.length ? path.join(" / ") : "未分类"}</div>
+          <input
+            id="note-title"
+            value={note.title}
+            onChange={(e) => update({ title: e.target.value })}
+            placeholder="无标题笔记"
+            className="mt-1 w-full bg-transparent text-display font-semibold leading-snug outline-none placeholder:text-muted-foreground/50"
+          />
+        </div>
+        <div className="mt-4">
+          <BlockNoteView
+            editor={editor}
+            theme={resolvedTheme}
+            onChange={() => {
+              update({ blocks: editor.document })
+              setChars(countChars(editor.document))
+            }}
+          />
+        </div>
+        {chars === 0 && <p className="px-[54px] text-muted-foreground">直接写，或粘贴文字和图片。</p>}
+      </div>
+      <footer className="flex justify-center gap-3 border-t px-4 py-2 text-meta text-muted-foreground">
+        <span className="tabular-nums">{chars} 字</span>
+        <span>{saved ? "已保存" : "正在保存…"}</span>
+        <span>自动保存到本地知识库</span>
+      </footer>
+    </div>
+  )
+}
+
+// 写作区宽度：拖动左右边缘调整，记在本机浏览器里
+const DEFAULT_WIDTH = 760
+function usePaperWidth() {
+  const [value, setValue] = usePersistentState("info-spring-paper-width", DEFAULT_WIDTH)
+  const save = (v: number) => setValue(Math.round(Math.min(1400, Math.max(480, v))))
+  return { value, save }
+}
+
+function WidthHandle({ side, width }: { side: "left" | "right"; width: ReturnType<typeof usePaperWidth> }) {
+  const onPointerDown = (e: React.PointerEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = width.value
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) * (side === "right" ? 1 : -1)
+      width.save(startW + dx * 2) // 居中排版，两侧同时伸缩
+    }
+    const up = () => {
+      window.removeEventListener("pointermove", move)
+      window.removeEventListener("pointerup", up)
+      document.body.style.cursor = ""
+    }
+    document.body.style.cursor = "col-resize"
+    window.addEventListener("pointermove", move)
+    window.addEventListener("pointerup", up)
+  }
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整写作区宽度"
+      title="拖动调整宽度，双击恢复默认"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => width.save(DEFAULT_WIDTH)}
+      className={cn(
+        "group absolute top-0 bottom-0 hidden w-3 cursor-col-resize md:block",
+        side === "left" ? "-left-1.5" : "-right-1.5",
+      )}
+    >
+      <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-border" />
+    </div>
+  )
+}

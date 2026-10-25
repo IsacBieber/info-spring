@@ -1,0 +1,46 @@
+{
+  "artifact": "Info Spring 理论收敛版",
+  "date": "2026-10-24",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 2234,
+      "sha256": "898ee3f02970237a05496808e9996d8613ef832bb85db118824f685cff2bb115"
+    },
+    {
+      "path": "inputs/统一理论第二版_只读基线.md",
+      "bytes": 56411,
+      "sha256": "735cb71231142ab763739b2048096bfb98a1cc9387ffb400772d000e763920a1"
+    },
+    {
+      "path": "results/double_optimized.json",
+      "bytes": 885,
+      "sha256": "6d60cf84a0c4c54ddf8905a0d3964e298401616e64db9c42f479211ceae0e49c"
+    },
+    {
+      "path": "results/normal.json",
+      "bytes": 885,
+      "sha256": "6d60cf84a0c4c54ddf8905a0d3964e298401616e64db9c42f479211ceae0e49c"
+    },
+    {
+      "path": "results/optimized.json",
+      "bytes": 885,
+      "sha256": "6d60cf84a0c4c54ddf8905a0d3964e298401616e64db9c42f479211ceae0e49c"
+    },
+    {
+      "path": "results/runner.json",
+      "bytes": 5543,
+      "sha256": "f36aca2ba5aeeee2ee55c19b8d65285f208bf380a717e7ed1ce0a3295e264221"
+    },
+    {
+      "path": "verify_convergence.py",
+      "bytes": 18617,
+      "sha256": "c789e117c7b898df160570c03d0a55f36d1f185ce19eef397e1f8af7128931e3"
+    },
+    {
+      "path": "理论收敛版.md",
+      "bytes": 31733,
+      "sha256": "350b742630e35d627b69184529633de8b043d31c33bc97b30c70ea7751161b37"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "research_date": "2026-10-24",
+  "files": {
+    "README.md": {
+      "bytes": 1685,
+      "sha256": "2bbcfa910cdf7af3201dbf79add8c04881c663b01cd35bdd1c6a7a62e4ad49fe"
+    },
+    "results.json": {
+      "bytes": 3924,
+      "sha256": "52ba178b010e6f2c109491995d6340ed048fccc87206ba78c7d6cbbb76bb5732"
+    },
+    "run.log": {
+      "bytes": 2834,
+      "sha256": "917b62daac941cf8dfb877b880efe4418ebde77c72feb270b4ee4d4b0e85ce96"
+    },
+    "verify_math.py": {
+      "bytes": 26302,
+      "sha256": "34445c95894f859f5744ad3e552a134ffc8c391e41aa30ebeee9d6f563865b23"
+    },
+    "数学解答与证明.md": {
+      "bytes": 43390,
+      "sha256": "649c6cea80f194c8984a68b9b1892f1e14c02970849f5a2bb73789904d7e59c0"
+    }
+  }
+}

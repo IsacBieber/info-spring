@@ -1,0 +1,44 @@
+[
+  {
+    "name": "粘贴的文本 (1).txt",
+    "supplied_path": "/mnt/data/粘贴的文本 (1).txt",
+    "bytes": 38868,
+    "sha256": "58cf1e06b800497fc1c1cf858e9c865dc8925e5fb9073f15b4a83fadec84b7b8",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  },
+  {
+    "name": "2026-10-24-知识可靠性与证据约束调研.md",
+    "supplied_path": "/mnt/data/2026-10-24-知识可靠性与证据约束调研.md",
+    "bytes": 31320,
+    "sha256": "8a60d30eab916c005e8d583691184d969ec9d40a43640b2ae323cedc095b64ce",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  },
+  {
+    "name": "知识库方案调研.md",
+    "supplied_path": "/mnt/data/知识库方案调研.md",
+    "bytes": 14147,
+    "sha256": "ac1f869e5a725628815895ec711aeeac189651adf03f4dcb3b8f73edf82f1892",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  },
+  {
+    "name": "需求映射与设计收敛.md",
+    "supplied_path": "/mnt/data/info_spring_requirements_20261024/需求映射与设计收敛.md",
+    "bytes": 38245,
+    "sha256": "8fbae5f361e9cc3924558e1459ff81017b908a2e1031f43d23bb4ccaa3b0e0d6",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  },
+  {
+    "name": "理论收敛版.md",
+    "supplied_path": "/mnt/data/info_spring_convergence_20261024/理论收敛版.md",
+    "bytes": 31733,
+    "sha256": "350b742630e35d627b69184529633de8b043d31c33bc97b30c70ea7751161b37",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  },
+  {
+    "name": "统一理论第二版.md",
+    "supplied_path": "/mnt/data/info_spring_theory_v2_20261024/统一理论第二版.md",
+    "bytes": 56411,
+    "sha256": "735cb71231142ab763739b2048096bfb98a1cc9387ffb400772d000e763920a1",
+    "role": "用户提供或前序生成的资料；并非本轮源码审计"
+  }
+]

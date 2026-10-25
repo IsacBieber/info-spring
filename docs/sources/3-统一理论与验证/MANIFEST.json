@@ -1,0 +1,56 @@
+{
+  "title": "Info Spring unified theory and finite verification",
+  "date": "2026-10-24",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 1789,
+      "sha256": "7b423984b88bb8b0feb41953dc4824676f707cbe44a2e61232630f65b8c2a960"
+    },
+    {
+      "path": "inputs/前序数学解答与证明.md",
+      "bytes": 43390,
+      "sha256": "649c6cea80f194c8984a68b9b1892f1e14c02970849f5a2bb73789904d7e59c0"
+    },
+    {
+      "path": "inputs/有限信息决策与复核收敛理论草案.md",
+      "bytes": 22626,
+      "sha256": "f1443ffccbe5ba9bdb7e64f2f940cd9aa189dd439dfd2bc4f122ab4a90ece4c2"
+    },
+    {
+      "path": "inputs/本轮问题原文.md",
+      "bytes": 2129,
+      "sha256": "deda57aba5d9743d60d9ea041e0c197359e7832b6db2ca6e9d3aa2bd28aa7cc8"
+    },
+    {
+      "path": "inputs/项目全景与设计说明.md",
+      "bytes": 38868,
+      "sha256": "58cf1e06b800497fc1c1cf858e9c865dc8925e5fb9073f15b4a83fadec84b7b8"
+    },
+    {
+      "path": "results.json",
+      "bytes": 2728,
+      "sha256": "26048012e9d77ed92165c646be29eec94598d9313537e3c9536a12d70bdcb54c"
+    },
+    {
+      "path": "run.log",
+      "bytes": 2006,
+      "sha256": "b03c33e1cf5274b0f99dca31cfae19c67f5df5a1b6181c5083b09b96ddb7e991"
+    },
+    {
+      "path": "verify_unified.py",
+      "bytes": 17098,
+      "sha256": "abd1f68b4a0136f316db36121284039b90b37e3ff6135174533c86b301fdea94"
+    },
+    {
+      "path": "独立复核入口.md",
+      "bytes": 2967,
+      "sha256": "9924fe828266461fb4ddc456f3195019a1ba5b9a8b06087a13a58cf275815924"
+    },
+    {
+      "path": "统一理论与证明.md",
+      "bytes": 68310,
+      "sha256": "7a0bf076ad420814a57755e6ef640b980b542815208131aed80f56e188f6843a"
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* 中性灰白配色：几乎不用颜色，只在按钮、选中处用接近黑色的深色；状态色只标需要人处理的地方 */
+:root {
+  --radius: 0.625rem;
+  --background: #f7f7f5;
+  --foreground: #1f1f1d;
+  --card: #ffffff;
+  --card-foreground: #1f1f1d;
+  --popover: #ffffff;
+  --popover-foreground: #1f1f1d;
+  --primary: #262624;
+  --primary-foreground: #fafaf8;
+  --secondary: #f0efec;
+  --secondary-foreground: #1f1f1d;
+  --muted: #f0efec;
+  --muted-foreground: #6b6a66;
+  --accent: #ebeae6;
+  --accent-foreground: #1f1f1d;
+  --destructive: #b3402f;
+  --destructive-soft: #f9ebe7;
+  --warning: #8a5d14;
+  --warning-soft: #f8f0e0;
+  --success: #3f7a52;
+  --border: #e6e5e1;
+  --input: #dddcd7;
+  --ring: #8c8b86;
+  --sidebar: #f0efec;
+  --diff-add: #dcefd9;
+  --diff-del: #f6dfdb;
+  --quote: #f6e8c4;
+  --hl-yellow: #f6e2a8;
+  --hl-green: #cfe6c6;
+  --hl-blue: #cfe0f2;
+  --hl-pink: #f3d3dc;
+  --hl-purple: #e0d6f0;
+}
+
+.dark {
+  --background: #1a1a19;
+  --foreground: #ecebe8;
+  --card: #222220;
+  --card-foreground: #ecebe8;
+  --popover: #262624;
+  --popover-foreground: #ecebe8;
+  --primary: #ecebe8;
+  --primary-foreground: #1f1f1d;
+  --secondary: #2b2b29;
+  --secondary-foreground: #ecebe8;
+  --muted: #2b2b29;
+  --muted-foreground: #a3a29d;
+  --accent: #33332f;
+  --accent-foreground: #ecebe8;
+  --destructive: #ec9a88;
+  --destructive-soft: #3a2723;
+  --warning: #e2bd78;
+  --warning-soft: #352c1c;
+  --success: #93c7a0;
+  --border: #33332f;
+  --input: #3d3d39;
+  --ring: #8c8b86;
+  --sidebar: #1e1e1d;
+  --diff-add: #2c3d2c;
+  --diff-del: #47302c;
+  --quote: #4a3e22;
+  --hl-yellow: #5a4a1c;
+  --hl-green: #2f4a2c;
+  --hl-blue: #24384f;
+  --hl-pink: #4f2b37;
+  --hl-purple: #3d3155;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  /* 四级字号，比例约 1.2：24 / 18 / 16 / 13（列表与按钮允许 14） */
+  --text-badge: 11px;
+  --text-meta: 13px;
+  --text-list: 14px;
+  --text-body: 16px;
+  --text-heading: 18px;
+  --text-title: 24px;
+  --text-display: 30px; /* 笔记标题、笔记启动页大标题 */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-diff-add: var(--diff-add);
+  --color-diff-del: var(--diff-del);
+  --color-quote: var(--quote);
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  html, body, #root { height: 100%; }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-size: 16px;
+    line-height: 1.75;
+  }
+  h1, h2, h3 { text-wrap: balance; }
+}
+
+/* 阅读区：每行约 38 个汉字 */
+.reading { max-width: 38em; }
+
+/* 笔记编辑器（BlockNote）的配色直接引用全站令牌，浅色深色随主题自动切换 */
+.bn-container.bn-container[data-color-scheme] {
+  --bn-font-family: var(--font-sans);
+  --bn-colors-editor-text: var(--card-foreground);
+  --bn-colors-editor-background: var(--card);
+  --bn-colors-menu-text: var(--popover-foreground);
+  --bn-colors-menu-background: var(--popover);
+  --bn-colors-tooltip-text: var(--foreground);
+  --bn-colors-tooltip-background: var(--muted);
+  --bn-colors-hovered-text: var(--foreground);
+  --bn-colors-hovered-background: var(--muted);
+  --bn-colors-selected-text: var(--primary-foreground);
+  --bn-colors-selected-background: var(--primary);
+  --bn-colors-disabled-text: var(--muted-foreground);
+  --bn-colors-disabled-background: var(--muted);
+  --bn-colors-border: var(--border);
+  --bn-colors-side-menu: var(--muted-foreground);
+  --bn-colors-highlights-yellow-background: var(--hl-yellow);
+  --bn-colors-highlights-green-background: var(--hl-green);
+  --bn-colors-highlights-blue-background: var(--hl-blue);
+  --bn-colors-highlights-pink-background: var(--hl-pink);
+  --bn-colors-highlights-purple-background: var(--hl-purple);
+}

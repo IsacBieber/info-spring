@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/mnt/data/info_spring_theory_v2_20261024/validation/verify_v2.py", line 442, in <module>
+    main()
+    ~~~~^^
+  File "/mnt/data/info_spring_theory_v2_20261024/validation/verify_v2.py", line 431, in main
+    result['tests'][name]=fn()
+                          ~~^^
+  File "/mnt/data/info_spring_theory_v2_20261024/validation/verify_v2.py", line 102, in check_footprints
+    require(accept==expected,'incomplete dependency footprint admitted a stale result')
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/mnt/data/info_spring_theory_v2_20261024/validation/verify_v2.py", line 30, in require
+    raise VerificationFailure(message)
+VerificationFailure: incomplete dependency footprint admitted a stale result

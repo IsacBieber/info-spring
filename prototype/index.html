@@ -1,0 +1,803 @@
+<title>Info Spring 原型</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: 左侧导航栏 + 主区；资料页 = 目录面板 + 阅读区（限行宽）；窄屏导航移到底部，目录变抽屉 */
+:root{
+  --bg:#f5f7f2; --surface:#ffffff; --surface-2:#eef2ea; --fg:#26312a; --muted:#657168; --line:#dde4d8;
+  --accent:#345e46; --accent-fg:#ffffff; --accent-soft:#e5ede2;
+  --ok:#3d6e4f; --ok-soft:#e4efe1; --warn:#88601e; --warn-soft:#faf1dd; --bad:#a84234; --bad-soft:#fbede8;
+  --ins:#dcebc9; --del:#f4dce1; --hl:#f6e2c2;
+  --shadow:0 1px 2px rgba(30,45,35,.06),0 8px 24px rgba(30,45,35,.08);
+  --sans:"Noto Sans SC",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  --serif:var(--sans);
+  --mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#171c19; --surface:#202822; --surface-2:#2a342c; --fg:#e4ebe2; --muted:#a6b4a6; --line:#344137;
+  --accent:#adcbae; --accent-fg:#16201a; --accent-soft:#2f4233;
+  --ok:#9fc7a2; --ok-soft:#263a2a; --warn:#e5c283; --warn-soft:#392f1d; --bad:#eda591; --bad-soft:#3c2924;
+  --ins:#3b4a2c; --del:#4c2e36; --hl:#4c3a22; --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#171c19; --surface:#202822; --surface-2:#2a342c; --fg:#e4ebe2; --muted:#a6b4a6; --line:#344137;
+  --accent:#adcbae; --accent-fg:#16201a; --accent-soft:#2f4233;
+  --ok:#9fc7a2; --ok-soft:#263a2a; --warn:#e5c283; --warn-soft:#392f1d; --bad:#eda591; --bad-soft:#3c2924;
+  --ins:#3b4a2c; --del:#4c2e36; --hl:#4c3a22; --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35); color-scheme:dark}
+
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font:15px/1.7 var(--sans);-webkit-font-smoothing:antialiased}
+#root{height:100%}
+*{box-sizing:border-box}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important}}
+
+.app{display:grid;grid-template-columns:200px 1fr;height:100%}
+.nav{display:flex;flex-direction:column;gap:4px;padding:16px 12px;border-right:1px solid var(--line);background:var(--surface-2)}
+.nav .search-btn{background:var(--surface)}
+.brand{padding:6px 10px 18px;font-weight:600;font-size:15px;letter-spacing:.01em}
+.brand i{font-style:normal;color:var(--accent)}
+.nav-btn{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:0;background:none;cursor:pointer;text-align:left;color:var(--muted);font-weight:500}
+.nav-btn:hover{background:var(--surface-2);color:var(--fg)}
+.nav-btn[aria-current="page"]{background:var(--accent-soft);color:var(--accent)}
+.nav-btn svg{flex:none}
+.nav-count{margin-left:auto;font-size:12px;background:var(--bad);color:#fff;border-radius:999px;padding:0 7px;line-height:18px;font-variant-numeric:tabular-nums}
+.nav-spacer{flex:1}
+.search-btn{display:flex;align-items:center;gap:8px;margin-bottom:12px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);cursor:pointer;font-size:13px}
+.kbd{margin-left:auto;font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
+
+.main{min-width:0;overflow:auto;height:100%}
+.page{max-width:1080px;margin:0 auto;padding:28px 24px 64px}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.eyebrow{font-size:12px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase;font-weight:600}
+h1{font:600 24px/1.35 var(--sans);margin:4px 0 0;text-wrap:balance}
+.summary-line{margin:0 0 22px;color:var(--muted)}
+.summary-line b{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
+h2{font:600 17px/1.4 var(--sans);margin:0}
+h3{font:600 15px/1.4 var(--sans);margin:0}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:13px;font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--surface-2)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.btn-primary:hover{background:var(--accent);filter:brightness(1.08)}
+.btn-ghost{border-color:transparent;background:none}
+.btn-danger{color:var(--bad)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn-sm{height:28px;padding:0 10px;font-size:12.5px}
+.icon-btn{width:32px;padding:0;justify-content:center}
+
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:500;background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.chip-ok{background:var(--ok-soft);color:var(--ok)}
+.chip-warn{background:var(--warn-soft);color:var(--warn)}
+.chip-bad{background:var(--bad-soft);color:var(--bad)}
+.chip-accent{background:var(--accent-soft);color:var(--accent)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+
+/* 首页 */
+.home-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px}
+.stack{display:flex;flex-direction:column;gap:12px}
+.banner{display:flex;align-items:center;gap:16px;padding:12px 16px;border-radius:10px;background:var(--surface);border:1px solid var(--line);margin-bottom:24px;flex-wrap:wrap}
+.banner b{color:var(--accent)}
+.card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.tree-list{list-style:none;margin:0;padding:0}
+.tree-list li+li{border-top:1px solid var(--line)}
+.tree-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:12px 16px;cursor:pointer}
+.tree-list button:hover:not([disabled]){background:var(--surface-2)}
+.tree-list button[disabled]{cursor:default}
+.tree-list .muted{font-size:14px;margin-top:2px}
+.tree-list .t,.log .t{font:12px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.log{list-style:none;margin:0;padding:0}
+.log li{display:flex;gap:10px;padding:10px 14px;border-top:1px solid var(--line);font-size:13.5px}
+.log li:first-child{border-top:0}
+.log .t{font:12px var(--mono);color:var(--muted);flex:none;padding-top:2px;font-variant-numeric:tabular-nums}
+.ic-ok{color:var(--ok)} .ic-bad{color:var(--bad)}
+
+/* 资料 */
+.lib{display:grid;grid-template-columns:300px minmax(0,1fr);height:100%}
+.pane{border-right:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;min-height:0}
+.pane-head{padding:14px 16px 10px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid var(--line)}
+.seg{display:inline-flex;background:var(--surface-2);border-radius:8px;padding:3px;gap:2px}
+.seg button{border:0;background:none;padding:3px 12px;border-radius:6px;font-size:13px;cursor:pointer;color:var(--muted);font-weight:500}
+.seg button[aria-pressed="true"]{background:var(--surface);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.tree{overflow:auto;padding:8px 8px 24px;flex:1}
+.tree-section{font-size:12px;color:var(--muted);padding:14px 10px 4px;font-weight:600;letter-spacing:.04em}
+.node{display:flex;align-items:center;gap:6px;width:100%;border:0;background:none;text-align:left;cursor:pointer;padding:5px 8px;border-radius:7px;font-size:14px;line-height:1.45}
+.node:hover{background:var(--surface-2)}
+.node[aria-current="true"]{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.node .tw{width:16px;height:16px;flex:none;display:grid;place-items:center;color:var(--muted)}
+.node .lbl{min-width:0;flex:1}
+.node.superseded .lbl{color:var(--muted);text-decoration:line-through}
+.node.root .lbl{font-weight:600}
+.trust{width:7px;height:7px;border-radius:50%;flex:none}
+.t-ok{background:var(--ok)} .t-none{background:var(--line)} .t-bad{background:var(--bad)}
+.tiny{font-size:11px;color:var(--muted);flex:none}
+.focus-btn{display:grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--muted);opacity:0;flex:none}
+.node:hover .focus-btn,.node:focus-visible .focus-btn{opacity:1}
+.focus-btn:hover{background:var(--surface);color:var(--accent)}
+.focus-bar{padding:8px 16px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--surface-2);overflow-wrap:anywhere}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted);padding:10px 16px;border-top:1px solid var(--line)}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+
+.reader-wrap{min-width:0;overflow:auto;height:100%}
+.pathbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;padding:10px 24px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.pathbar .crumbs{min-width:0;flex:1;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pathbar .pos{font:12.5px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.reader{max-width:46em;margin:0 auto;padding:28px 24px 80px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:18px 0 22px;overflow-x:auto;overflow-y:hidden}
+.tabs button{border:0;background:none;padding:8px 14px;cursor:pointer;color:var(--muted);font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs button[aria-selected="true"]{color:var(--fg);border-bottom-color:var(--accent)}
+.title{font:600 26px/1.4 var(--sans);margin:6px 0 8px;text-wrap:balance}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.lead{font-size:16.5px;color:var(--fg);margin:0 0 6px}
+.label{font-size:14px;font-weight:600;color:var(--fg);margin:24px 0 6px}
+.kp{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.kp li{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
+.kp li:first-child{border-top:0}
+.kp li::before{content:"";width:6px;height:6px;border-radius:2px;background:var(--accent);flex:none;transform:translateY(-2px)}
+.kp .txt{flex:1;min-width:0}
+.cite{border:0;background:var(--surface-2);color:var(--muted);font:11.5px var(--mono);padding:1px 6px;border-radius:5px;cursor:pointer;white-space:nowrap}
+.cite:hover{color:var(--accent)}
+.prose p{margin:0 0 12px}
+.notice{display:flex;gap:10px;padding:12px 14px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-size:14px;margin-bottom:16px}
+.notice a,.notice button.link{color:inherit;font-weight:600}
+.link{border:0;background:none;padding:0;cursor:pointer;color:var(--accent);font:inherit;text-decoration:underline;text-underline-offset:3px}
+.original{font-size:15px;line-height:1.85;padding:18px;border-radius:12px;background:var(--surface);border:1px solid var(--line);white-space:pre-wrap}
+mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
+mark.focus{outline:2px solid var(--warn)}
+.rel-group{margin-bottom:18px}
+.rel{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer;text-align:left;margin-top:6px}
+.rel:hover{border-color:var(--accent)}
+.hist{list-style:none;margin:0;padding:0;border-left:2px solid var(--line)}
+.hist li{position:relative;padding:0 0 16px 18px}
+.hist li::before{content:"";position:absolute;left:-6px;top:7px;width:10px;height:10px;border-radius:50%;background:var(--surface);border:2px solid var(--accent)}
+.root-state{padding:16px 18px;border-radius:12px;background:var(--accent-soft);margin-top:16px}
+.root-state .label{margin-top:0}
+
+.graph-wrap{padding:16px 24px 40px}
+.graph{display:block;max-width:none}
+.graph-box{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.graph-preview{margin-top:16px;padding:16px 18px}
+
+.drawer-scrim{position:fixed;inset:0;background:rgba(10,14,18,.4);z-index:40}
+.drawer{position:fixed;top:0;bottom:0;left:0;width:min(86vw,340px);z-index:41;box-shadow:var(--shadow);padding-top:env(safe-area-inset-top,0px);padding-left:env(safe-area-inset-left,0px)}
+.only-narrow{display:none}
+
+/* 评审 */
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:22px}
+.stat{padding:14px 16px}
+.stat .n{font:600 22px/1.2 var(--sans);font-variant-numeric:tabular-nums}
+.bar{height:4px;border-radius:4px;background:var(--surface-2);margin-top:10px;overflow:hidden}
+.bar span{display:block;height:100%;background:var(--accent);transition:width .3s}
+.item-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.item-title{font-weight:600;font-size:15px}
+.why{margin:0 0 8px;font-size:14px}
+.group{margin-bottom:14px;overflow:hidden}
+.group-head{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer;border:0;background:none;width:100%;text-align:left}
+.group-head:hover{background:var(--surface-2)}
+.risk{width:4px;align-self:stretch;border-radius:4px;flex:none}
+.r-low{background:var(--ok)} .r-mid{background:var(--warn)} .r-high{background:var(--bad)} .r-ask{background:var(--accent)}
+.group-body{border-top:1px solid var(--line);padding:4px 16px 16px}
+.item{padding:14px 0;border-top:1px dashed var(--line)}
+.item:first-child{border-top:0}
+.diff{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin:10px 0}
+.diff-col{padding:12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-size:14.5px;line-height:1.8;min-width:0}
+.diff-col .label{margin:0 0 6px}
+ins{background:var(--ins);text-decoration:none;border-radius:2px}
+del{background:var(--del);text-decoration:line-through;text-decoration-color:var(--bad);border-radius:2px}
+.checks{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.state-line{font-size:13px;font-weight:500}
+.edit-area{width:100%;min-height:96px;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--fg);margin:6px 0 8px}
+.choice{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin:10px 0}
+.choice .card{padding:12px 14px}
+
+/* 笔记 */
+.notes{display:grid;grid-template-columns:260px minmax(0,1fr);height:100%}
+.note-list{overflow:auto;padding:12px}
+.note-item{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:8px;cursor:pointer}
+.note-item[aria-current="true"]{background:var(--accent-soft)}
+.note-editor{padding:32px 24px;max-width:46em;width:100%;margin:0 auto}
+.note-title{width:100%;border:0;background:none;font:700 26px/1.35 var(--serif);color:var(--fg);outline:none;padding:0}
+.note-body{width:100%;min-height:50vh;border:0;background:none;font:16px/1.85 var(--sans);color:var(--fg);outline:none;resize:none;margin-top:14px;padding:0}
+
+/* 命令面板与提示 */
+.cmd-scrim{position:fixed;inset:0;background:rgba(10,14,18,.4);z-index:50;display:flex;justify-content:center;align-items:flex-start;padding:12vh 16px 16px}
+.cmd{width:min(560px,100%);overflow:hidden;box-shadow:var(--shadow)}
+.cmd input{width:100%;border:0;border-bottom:1px solid var(--line);padding:14px 16px;font:inherit;font-size:15px;background:var(--surface);color:var(--fg);outline:none}
+.cmd ul{list-style:none;margin:0;padding:6px;max-height:50vh;overflow:auto}
+.cmd li button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 10px;border-radius:8px;cursor:pointer}
+.cmd li button[aria-selected="true"]{background:var(--accent-soft)}
+.toasts{position:fixed;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:60;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:10px;background:var(--fg);color:var(--bg);box-shadow:var(--shadow);font-size:14px;max-width:min(360px,calc(100vw - 32px));animation:pop .18s ease-out}
+@keyframes pop{from{transform:translateY(6px);opacity:.4}to{transform:none;opacity:1}}
+.proto{font-size:12px;color:var(--muted);padding:8px 10px;border-radius:8px;background:var(--surface-2);margin-top:8px;line-height:1.5}
+
+@media (max-width:1100px){
+  .lib{grid-template-columns:minmax(0,1fr)}
+  .lib>.pane{display:none}
+  .only-narrow{display:inline-flex}
+  .drawer.pane{display:flex}
+}
+@media (max-width:900px){
+  .home-grid{grid-template-columns:minmax(0,1fr)}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .diff,.choice{grid-template-columns:minmax(0,1fr)}
+  .notes{grid-template-columns:minmax(0,1fr)}
+  .notes .note-side{display:none}
+}
+@media (max-width:767px){
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .nav{grid-row:2;flex-direction:row;border-right:0;border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px));justify-content:space-around;gap:0}
+  .brand,.nav-spacer,.search-btn{display:none}
+  .nav-btn{flex-direction:column;gap:2px;font-size:11px;padding:6px 8px;position:relative}
+  .nav-count{position:absolute;top:2px;right:2px;margin:0;font-size:10px;line-height:15px;padding:0 5px}
+  .page{padding:20px 16px 48px}
+  .reader{padding:20px 16px 64px}
+  .pathbar{padding:8px 16px}
+  .title{font-size:24px}
+  .graph-wrap{padding:16px}
+}
+</style>
+
+<div id="root"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script>
+const { useState, useMemo, useEffect, useRef, useCallback } = React;
+const html = htm.bind(React.createElement);
+
+/* ---------- 示例数据：事件 + 派生 ---------- */
+const SEED = [
+  { id:"is", parent:null, root:true, title:"Info Spring 重新设计",
+    purpose:"把知识库重做成：你决定存什么，Agent 记录，新窗口沿有效记录读全文接上，周末自动复核。",
+    state:{ goal:"做出一个人读着轻松、Agent 接得上、错误能被周末发现的本地知识库。", progress:"需求、职责分配、变化矩阵已定稿；正在做界面原型。下一步：对照原型评估现有代码。" },
+    kp:[], detail:"", original:"", trust:"none", updated:"10-25 16:40" },
+  { id:"req", parent:"is", title:"需求梳理", purpose:"确定使用节奏、写入格式和网页分区。",
+    kp:[{t:"沉淀由你决定，Agent 照做", c:"q1"},{t:"原文永不修改，可读版可以反复改写", c:"q2"},{t:"网页收成首页、笔记、资料、评审四个分区", c:"q3"}],
+    detail:"这一组记录来自 10 月 25 日的讨论。核心判断是：这不是任务管理，而是记录做事过程中发生的事，之后能从某条记录接着出发。",
+    original:"用户：我自己觉得重要的东西，我会主动把它沉淀进去。[[q1]]\n用户：原文照搬进去确实是没错。[[q2]]\n讨论结论：首页、笔记、资料、评审，外加设置。[[q3]]", trust:"ok", updated:"10-25 14:02",
+    cites:{q1:"我自己觉得重要的东西，我会主动把它沉淀进去。",q2:"原文照搬进去确实是没错。",q3:"首页、笔记、资料、评审，外加设置。"} },
+  { id:"req-rhythm", parent:"req", title:"使用节奏：工作日记录，周末复核",
+    purpose:"说明一周里谁在什么时候做什么。",
+    kp:[{t:"工作日：你说“存进 Spring”，千问照做"},{t:"周末：换一个更会表达的模型连续复核，可中断续跑"},{t:"周一：在评审页按组接受或拒绝"}],
+    detail:"周末你不在公司，服务器空闲。复核可以连续跑 48 小时，没查完下次接着查。", original:"", trust:"ok", updated:"10-25 13:20" },
+  { id:"req-format", parent:"req", title:"写入格式：四个位置", decision:true,
+    purpose:"让小模型在能力范围内写得有条理，人读前三块就知道要不要往下看。",
+    kp:[{t:"标题、这是在做什么、关键结论、详细内容"},{t:"关键结论三到五条，对应 400 字摘要上限"}],
+    detail:"依据与不确定性由来源关系和可信状态承担，不另加栏位。", original:"", trust:"ok", updated:"10-25 15:05" },
+  { id:"req-limit", parent:"req", title:"摘要不设硬上限，按内容长度给比例", decision:true,
+    purpose:"避免 400 字硬上限逼模型过度压缩。",
+    kp:[{t:"硬上限是晦涩的直接原因之一"},{t:"按正文长度给摘要比例"}],
+    detail:"这条与“写入格式：四个位置”里的 400 字上限相冲突，两条都标了你的决定。", original:"", trust:"bad", updated:"10-25 15:30" },
+  { id:"req-web-old", parent:"req", title:"网页保留现有十个页面", supersededBy:"req-web",
+    purpose:"早期设想。", kp:[{t:"首页、笔记、任务、知识、图、搜索、变化、复核、维护、设置"}],
+    detail:"已被“网页收成四个分区”取代。", original:"", trust:"none", updated:"10-25 11:10" },
+  { id:"req-web", parent:"req", title:"网页收成四个分区",
+    purpose:"把重复和耦合的页面合并，保持干净。",
+    kp:[{t:"任务、知识、关系图、搜索合成“资料”"},{t:"维护、待复核、变化记录合成“评审”"},{t:"笔记保持纯写作，但在资料树里可见"}],
+    detail:"资料页按宽度自适应：宽屏左目录右正文，中宽目录收成抽屉。看图时图占主区。", original:"", trust:"ok", updated:"10-25 15:48" },
+  { id:"theory", parent:"is", title:"理论对照", purpose:"GPT 理论里哪些用得上，各支撑什么机制。",
+    kp:[{t:"约二十条用得上，集中在数学稿和统一理论前半部分"},{t:"统计界、动态规划、可行域等放进抽屉"}],
+    detail:"理论当作设计必须遵守的规则，不是要实现的功能清单。", original:"", trust:"ok", updated:"10-25 16:10" },
+  { id:"th-summary", parent:"theory", title:"固定长度摘要回答不了任意细节",
+    purpose:"说明新窗口为什么要读有效记录的全文，而不是只读摘要。",
+    kp:[{t:"n 比特历史有 2ⁿ 种，B 比特摘要最多 2ᴮ 种",c:"m1"},{t:"n > B 时必有两段历史被压成同一个摘要",c:"m2"}],
+    detail:"这是数学稿命题 9 的计数论证。结论是接续能力 = 当前工作状态 + 版本化索引 + 按需恢复原始材料。",
+    original:"命题 9：只保留 B 比特、不允许访问外部历史，不能保证回答任意长度历史中的所有精确细节。取所有 n 比特历史，n>B，共 2^n 种；摘要最多 2^B 种。[[m1]] 至少两份不同历史得到同一摘要。[[m2]]",
+    cites:{m1:"取所有 n 比特历史，n>B，共 2^n 种；摘要最多 2^B 种。",m2:"至少两份不同历史得到同一摘要。"}, trust:"ok", updated:"10-25 16:02" },
+  { id:"th-q", parent:"theory", title:"维护会改错：错误率极限 q/(p+q)",
+    purpose:"说明周末改动为什么要走评审，而不是直接覆盖。",
+    kp:[{t:"纠错概率 p、误改概率 q 时，错误率趋于 q/(p+q)"},{t:"复核次数再多也降不到零"}],
+    detail:"e∞=q/(p+q)，p=.5 q=.01→≈1.96%，多复核≠归零", original:"", trust:"ok", updated:"10-24 07:15" },
+  { id:"th-sample", parent:"theory", title:"只抽查 k 项会漏掉错误",
+    purpose:"说明周末为什么全量遍历，不抽样。",
+    kp:[{t:"N 项里只藏一个错误时，漏检概率是 1 − k/N"}],
+    detail:"40 项里只查 10 项，有 75% 的概率漏掉唯一的错误。", original:"", trust:"ok", updated:"10-24 18:01" },
+  { id:"duty", parent:"is", title:"职责分配", purpose:"每项需求中程序、人、Agent 各保证什么。",
+    kp:[{t:"按条目算，程序约九成，Agent 约一成"},{t:"Agent 只剩写清楚、定性判断、读懂三件"}],
+    detail:"分配顺序：程序能确定的交给程序；人扫一眼能发现的交给人；只有需要理解内容的才交给 Agent。", original:"", trust:"ok", updated:"10-25 15:40" },
+  { id:"duty-ask", parent:"duty", title:"必须问人的三条规则", decision:true,
+    purpose:"规定 Agent 什么时候必须停下来问你。",
+    kp:[{t:"覆盖你亲手改过的内容"},{t:"改变或取代你明确做的决定"},{t:"两条你都确认过的记录发生矛盾"}],
+    detail:"工作日在聊天里问一句；周末你不在，转成评审项。", original:"", trust:"ok", updated:"10-25 15:12" },
+  { id:"matrix", parent:"is", title:"信息分类与变化矩阵", purpose:"一个东西变了会带动什么。",
+    kp:[{t:"信息只有事件和派生两类"},{t:"10 种事件 × 6 个方向，格子填满即完备"}],
+    detail:"Agent 只能追加事件，当前状态全部由程序从事件算出。", original:"", trust:"ok", updated:"10-25 16:30" },
+  { id:"mx-nopause", parent:"matrix", title:"取消“暂停”和“阻塞”状态", decision:true,
+    purpose:"能算出来的就不存。",
+    kp:[{t:"暂停改为派生的“最近活动时间”"},{t:"意图状态越少，可能的冲突越少"}],
+    detail:"原来“给暂停的任务记进展要先恢复”这条规则随之消失。", original:"", trust:"ok", updated:"10-25 16:20" },
+
+  { id:"ksim", parent:null, root:true, title:"KSim 性能校准（示例数据）",
+    purpose:"比较配置 P 对延迟的影响。以下数字为演示用，不是真实实验。",
+    state:{ goal:"确认配置 P 在哪些场景下降低延迟。", progress:"预热场景测过一次，冷启动测过一次，结论相反。下一步：重复实验。" },
+    kp:[], detail:"", original:"", trust:"none", updated:"10-23 18:20" },
+  { id:"ks-run1", parent:"ksim", title:"预热场景下 P 使延迟从 120 降到 100 cycles",
+    purpose:"记录第一次运行的结果和条件。",
+    kp:[{t:"版本 V1、场景 S、预热后各运行一次",c:"r1"},{t:"P=0 时 120 cycles，P=1 时 100 cycles",c:"r2"},{t:"冷启动尚未测试",c:"r3"}],
+    detail:"V1/S/预热 P0→P1: 120→100c (−16.7%), n=1, 冷启未测",
+    original:"运行记录 run-0412：版本 V1、场景 S、预热后运行；[[r1]]P=0 时 120 cycles，P=1 时 100 cycles，各测一次。[[r2]]\n讨论备注：冷启动尚未测试；不得据此宣布所有场景更快。[[r3]]",
+    cites:{r1:"版本 V1、场景 S、预热后运行；",r2:"P=0 时 120 cycles，P=1 时 100 cycles，各测一次。",r3:"冷启动尚未测试；不得据此宣布所有场景更快。"},
+    trust:"ok", updated:"10-23 17:02" },
+  { id:"ks-cold", parent:"ksim", title:"冷启动下 P 使延迟从 120 升到 140 cycles",
+    purpose:"记录冷启动场景的结果。", kp:[{t:"同版本 V1，冷启动各运行一次"},{t:"P=0 时 120 cycles，P=1 时 140 cycles"}],
+    detail:"与预热场景的结论方向相反。", original:"", trust:"ok", updated:"10-23 18:10" },
+  { id:"ks-summary", parent:"ksim", title:"开启 P 后性能提升",
+    purpose:"Agent 写的阶段结论。", kp:[{t:"开P性能+20%，适用全部场景"}],
+    detail:"开P性能+20%，适用全部场景", original:"", trust:"bad", updated:"10-23 18:20" },
+
+  { id:"orph1", parent:null, orphan:true, title:"Scion 以变更集为单位",
+    purpose:"Anthropic 内部替换 Git 的系统，存的是被改动的文件列表。",
+    kp:[{t:"和我们“存相对于原库的改动”是同一个思路"}],
+    detail:"不对外开放，规模问题与我们无关，只借鉴变更集思想。", original:"", trust:"none", updated:"10-25 15:58" },
+];
+const REL = [
+  {from:"th-summary", to:"req-rhythm", type:"supports"},
+  {from:"th-q", to:"duty-ask", type:"supports"},
+  {from:"th-sample", to:"req-rhythm", type:"supports"},
+  {from:"ks-run1", to:"ks-summary", type:"supports"},
+  {from:"ks-cold", to:"ks-summary", type:"contradicts"},
+  {from:"req-format", to:"req-limit", type:"contradicts"},
+  {from:"req-web", to:"req-web-old", type:"supersedes"},
+];
+const HISTORY = {
+  "ks-run1":[{t:"10-23 17:02",w:"新建",by:"千问 3.8 Flash Next",n:"你说“把这次运行存进 Spring”"},{t:"10-23 17:05",w:"收录原文",by:"程序",n:"运行记录 run-0412"}],
+  "ks-summary":[{t:"10-23 18:20",w:"新建",by:"千问 3.8 Flash Next",n:"Agent 主动沉淀的阶段结论"},{t:"10-23 18:21",w:"可信状态变为有争议",by:"程序",n:"与“冷启动下 P 使延迟升到 140”存在矛盾关系"}],
+  "req-web":[{t:"10-25 15:48",w:"新建",by:"Claude",n:"讨论后定稿"},{t:"10-25 15:48",w:"取代",by:"Claude",n:"取代“网页保留现有十个页面”"}],
+};
+const NOTES0 = [
+  {id:"n1", title:"周一要看的", body:"先看评审页里红色的两组。\nKSim 冷启动那条，要不要重做实验？", t:"10-25 17:30"},
+  {id:"n2", title:"shadcn 可以用", body:"组件直接复制进项目，不当依赖。React + Tailwind。", t:"10-25 17:12"},
+];
+
+/* ---------- 周末复核产生的改动（变更集） ---------- */
+const CHANGES0 = [
+  { id:"c1", group:"g1", type:"改写", target:"ks-run1", field:"detail",
+    before:"V1/S/预热 P0→P1: 120→100c (−16.7%), n=1, 冷启未测",
+    after:"在版本 V1、场景 S 预热后各运行一次：P=0 时延迟 120 cycles，P=1 时 100 cycles，下降约 16.7%。冷启动尚未测试。",
+    reason:"原文是一串缩写，人读不懂；改成完整句子，数字和条件不变。",
+    checks:[{l:"数字一致：120、100、16.7、1",ok:true},{l:"否定词一致",ok:true},{l:"条件一致：V1、S、预热",ok:true}] },
+  { id:"c2", group:"g1", type:"改写", target:"th-q", field:"detail",
+    before:"e∞=q/(p+q)，p=.5 q=.01→≈1.96%，多复核≠归零",
+    after:"如果每次复核纠正错误的概率是 p，把正确内容改错的概率是 q，长期错误率会稳定在 q/(p+q)。例如 p=0.5、q=0.01 时约为 1.96%。复核次数再多也降不到零。",
+    reason:"公式没有解释符号含义。",
+    checks:[{l:"数字一致：0.5、0.01、1.96",ok:true},{l:"否定词一致",ok:true}] },
+  { id:"c3", group:"g2", type:"纠错", declared:"改写", target:"ks-summary", field:"detail",
+    before:"开P性能+20%，适用全部场景",
+    after:"开启 P 后，延迟下降约 16.7%，适用于全部场景。",
+    reason:"把缩写改成完整句子。",
+    checks:[{l:"数字不一致：20 → 16.7",ok:false},{l:"否定词一致",ok:true}],
+    upgraded:"Agent 声明为“改写”，但数字比对不一致，程序改判为“纠错”，需要你看。" },
+  { id:"c4", group:"g2", type:"纠错", target:"ks-summary", field:"kp",
+    before:"适用全部场景",
+    after:"只在预热场景测过一次；冷启动下延迟反而从 120 升到 140 cycles",
+    reason:"原文明确写着“不得据此宣布所有场景更快”，冷启动的记录也相反。",
+    cite:"冷启动尚未测试；不得据此宣布所有场景更快。",
+    checks:[{l:"引用逐字存在于原文 run-0412",ok:true}] },
+  { id:"c5", group:"g3", type:"结构", target:"req",
+    before:"“需求梳理”下直接挂着 6 条记录",
+    after:"新建主题记录“网页设计”，挂在“需求梳理”下",
+    reason:"直接子节点过多，网页相关的两条可以归到一个主题下。", checks:[{l:"父节点存在，不成环",ok:true}] },
+  { id:"c6", group:"g3", type:"结构", target:"req-web", deps:["c5"],
+    before:"“网页收成四个分区”挂在“需求梳理”下",
+    after:"移到新主题“网页设计”下",
+    reason:"依赖 c5 新建的主题。", checks:[{l:"不成环",ok:true}] },
+  { id:"c7", group:"g4", type:"矛盾", ask:true, target:"req-limit",
+    before:"写入格式：四个位置（你的决定）\n关键结论对应 400 字摘要上限",
+    after:"摘要不设硬上限，按内容长度给比例（你的决定）",
+    reason:"两条记录都标了你的决定，内容冲突。Agent 不能替你选。",
+    options:["保留 400 字上限","改为按比例，不设硬上限"], checks:[] },
+  { id:"c8", group:"g5", type:"结构", target:"orph1",
+    before:"“Scion 以变更集为单位”没有父节点，从任何根都走不到",
+    after:"挂到“理论对照”下",
+    reason:"内容是在为变更集设计找依据。", checks:[{l:"父节点存在，不成环",ok:true}] },
+];
+const GROUPS = [
+  { id:"g1", scope:"KSim 性能校准、理论对照", type:"改写", risk:"low", sum:"把两条缩写式记录改成完整句子，数字、否定词、条件全部比对一致。" },
+  { id:"g2", scope:"KSim 性能校准", type:"纠错", risk:"high", sum:"阶段结论“开启 P 性能提升 20%，适用全部场景”与原文和冷启动记录都不符。" },
+  { id:"g3", scope:"需求梳理", type:"结构", risk:"mid", sum:"“需求梳理”下直接挂了 6 条，建议加一个主题层。" },
+  { id:"g4", scope:"需求梳理", type:"矛盾 · 需要你决定", risk:"ask", sum:"两条你明确做的决定互相冲突：摘要上限。" },
+  { id:"g5", scope:"游离记录", type:"结构", risk:"mid", sum:"1 条记录没有挂在任何树上。" },
+];
+const RISK = { low:["低风险","chip-ok","r-low"], mid:["中风险","chip-warn","r-mid"], high:["需要你看","chip-bad","r-high"], ask:["需要你决定","chip-accent","r-ask"] };
+
+/* ---------- 工具 ---------- */
+function diffChars(a,b){
+  const A=[...a],B=[...b],n=A.length,m=B.length;
+  const dp=Array.from({length:n+1},()=>new Uint16Array(m+1));
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=A[i]===B[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
+  const out=[];let i=0,j=0;
+  const push=(k,s)=>{const l=out[out.length-1];if(l&&l.k===k)l.s+=s;else out.push({k,s})};
+  while(i<n&&j<m){if(A[i]===B[j]){push("=",A[i]);i++;j++}else if(dp[i+1][j]>=dp[i][j+1]){push("-",A[i]);i++}else{push("+",B[j]);j++}}
+  while(i<n)push("-",A[i++]);while(j<m)push("+",B[j++]);
+  return out;
+}
+const Icon = {
+  home:html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`,
+  note:html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>`,
+  lib:html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h4v16H4zM10 4h4v16h-4z"/><path d="m16 5 4 1-3 14-4-1z"/></svg>`,
+  review:html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l2 2 4-4"/><path d="M5 4h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-5l-3 3-3-3H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/></svg>`,
+  gear:html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`,
+  search:html`<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+  chev:(open)=>html`<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style=${{transform:open?"rotate(90deg)":"none",transition:"transform .15s"}}><path d="m9 6 6 6-6 6"/></svg>`,
+  focus:html`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`,
+  menu:html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>`,
+  check:html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4 10-10"/></svg>`,
+  x:html`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>`,
+};
+const TRUST = { ok:["有依据","chip-ok","t-ok"], none:["未核实","","t-none"], bad:["有争议","chip-bad","t-bad"] };
+
+/* ---------- 派生计算 ---------- */
+function derive(records){
+  const by=Object.fromEntries(records.map(r=>[r.id,r]));
+  const kids={};records.forEach(r=>{if(r.parent)(kids[r.parent]=kids[r.parent]||[]).push(r.id)});
+  const valid=id=>!by[id].supersededBy;
+  const roots=records.filter(r=>r.root).map(r=>r.id);
+  const orphans=records.filter(r=>!r.root&&!r.parent).map(r=>r.id);
+  const pathOf=rootId=>{const out=[];const walk=id=>{if(valid(id))out.push(id);(kids[id]||[]).forEach(walk)};walk(rootId);return out};
+  const rootOf=id=>{let c=by[id];while(c&&c.parent)c=by[c.parent];return c?c.id:id};
+  const crumbs=id=>{const out=[];let c=by[id];while(c){out.unshift(c.title);c=c.parent?by[c.parent]:null}return out};
+  return {by,kids,roots,orphans,pathOf,rootOf,crumbs,valid};
+}
+
+/* ---------- 共用组件 ---------- */
+function Chip({cls,children,dot}){return html`<span className=${"chip "+(cls||"")}>${dot?html`<span className="dot"></span>`:null}${children}</span>`}
+
+function Toasts({items}){return html`<div className="toasts" role="status" aria-live="polite">${items.map(t=>html`<div className="toast" key=${t.id}><span className=${t.bad?"ic-bad":""}>${t.bad?Icon.x:Icon.check}</span><div>${t.text}</div></div>`)}</div>`}
+
+function Command({open,onClose,records,onPick}){
+  const [q,setQ]=useState("");const [sel,setSel]=useState(0);const inp=useRef(null);
+  useEffect(()=>{if(open){setQ("");setSel(0);setTimeout(()=>inp.current&&inp.current.focus(),10)}},[open]);
+  const res=useMemo(()=>{const s=q.trim();return records.filter(r=>!s||r.title.includes(s)||(r.purpose||"").includes(s)||r.kp.some(k=>k.t.includes(s))).slice(0,12)},[q,records]);
+  if(!open)return null;
+  const key=e=>{if(e.key==="Escape")onClose();else if(e.key==="ArrowDown"){e.preventDefault();setSel(s=>Math.min(s+1,res.length-1))}else if(e.key==="ArrowUp"){e.preventDefault();setSel(s=>Math.max(s-1,0))}else if(e.key==="Enter"&&res[sel]){onPick(res[sel].id)}};
+  return html`<div className="cmd-scrim" onMouseDown=${e=>{if(e.target===e.currentTarget)onClose()}}>
+    <div className="cmd card" role="dialog" aria-label="搜索记录">
+      <input id="cmd-input" ref=${inp} value=${q} onChange=${e=>{setQ(e.target.value);setSel(0)}} onKeyDown=${key} placeholder="搜索标题、要点……  ↑↓ 选择，回车打开" />
+      <ul role="listbox">${res.length?res.map((r,i)=>html`<li key=${r.id}><button aria-selected=${i===sel} onMouseEnter=${()=>setSel(i)} onClick=${()=>onPick(r.id)}>
+        <div style=${{fontWeight:500}}>${r.title}</div><div className="muted small">${r.purpose}</div></button></li>`):html`<li className="muted small" style=${{padding:"10px"}}>没有找到“${q}”</li>`}</ul>
+    </div></div>`;
+}
+
+/* ---------- 首页 ---------- */
+const EXTRA_TREES=[
+  {title:"中文检索方案验证",progress:"短词检索已通过 12 个样例；下一步补两个反例。",updated:"10-24 19:02"},
+  {title:"Agent 接入示例",progress:"ENTRY 已放进全局指令；四个场景 skill 待写。",updated:"10-24 11:40"},
+  {title:"周报素材",progress:"本周三条进展已归档。",updated:"10-23 09:15"},
+];
+function Home({D,go,pending,log}){
+  const trees=[...D.roots.map(id=>({id,title:D.by[id].title,progress:D.by[id].state.progress,updated:D.by[id].updated,n:D.pathOf(id).length})),...EXTRA_TREES];
+  return html`<div className="page">
+    <div className="page-head"><div><div className="eyebrow">10 月 27 日</div><h1>从上次停下的地方继续</h1></div></div>
+    ${pending>0?html`<div className="banner"><div style=${{flex:1,minWidth:"200px"}}>最近一次复核（10 月 25–26 日）有 <b>${pending}</b> 处改动等你处理。</div><button className="btn btn-primary" onClick=${()=>go("review")}>去评审</button></div>`:null}
+    <div className="home-grid">
+      <section className="card">
+        <div className="card-head"><h2>最近活动的树</h2><span className="muted small">共 ${trees.length} 棵</span></div>
+        <ul className="tree-list">${trees.map((t,i)=>html`<li key=${i}><button onClick=${()=>t.id?go("library",D.pathOf(t.id)[0]):null} disabled=${!t.id}>
+          <div className="row-between"><b>${t.title}</b><span className="t">${t.updated}</span></div>
+          <div className="muted">${t.progress}</div></button></li>`)}</ul>
+      </section>
+      <section className="card">
+        <div className="card-head"><h2>最近归档</h2></div>
+        <ul className="log">${log.map(e=>html`<li key=${e.id}><span className=${e.ok?"ic-ok":"ic-bad"}>${e.ok?Icon.check:Icon.x}</span><div style=${{flex:1,minWidth:0}}><div>${e.title}</div>${e.ok?null:html`<div className="small" style=${{color:"var(--bad)"}}>被拒 ${e.tries} 次：${e.why}</div>`}</div><span className="t">${e.t}</span></li>`)}</ul>
+      </section>
+    </div>
+  </div>`;
+}
+
+/* ---------- 资料 ---------- */
+function TreeNode({D,id,depth,cur,open,setOpen,pick,showOld,setFocus}){
+  const r=D.by[id];const kids=(D.kids[id]||[]).filter(k=>showOld||D.valid(k));const isOpen=open[id]!==undefined?open[id]:depth<2;
+  const t=TRUST[r.trust]||TRUST.none;
+  return html`<div>
+    <button className=${"node"+(r.supersededBy?" superseded":"")+(r.root?" root":"")} style=${{paddingLeft:8+depth*14+"px"}} aria-current=${cur===id} onClick=${()=>pick(id)}>
+      <span className="tw" onClick=${e=>{if(kids.length){e.stopPropagation();setOpen(o=>({...o,[id]:!isOpen}))}}}>${kids.length?Icon.chev(isOpen):null}</span>
+      ${r.root?null:html`<span className=${"trust "+t[2]} title=${t[0]}></span>`}
+      <span className="lbl">${r.title}</span>
+      ${r.decision?html`<span className="tiny" title="你明确做的决定">决定</span>`:null}
+      ${r.supersededBy?html`<span className="tiny">已取代</span>`:null}
+      ${kids.length&&depth>0?html`<span className="focus-btn" role="button" title="只看这一支" aria-label="只看这一支" onClick=${e=>{e.stopPropagation();setFocus(id)}}>${Icon.focus}</span>`:null}
+    </button>
+    ${isOpen?kids.map(k=>html`<${TreeNode} key=${k} D=${D} id=${k} depth=${depth+1} cur=${cur} open=${open} setOpen=${setOpen} pick=${pick} showOld=${showOld} setFocus=${setFocus}/>`):null}
+  </div>`;
+}
+
+function Pane({D,cur,pick,view,setView,notes,goNote,className}){
+  const [open,setOpen]=useState({});const [showOld,setShowOld]=useState(false);const [focus,setFocus]=useState(null);
+  const tops=focus?[focus]:D.roots;
+  const oldCount=Object.values(D.by).filter(r=>r.supersededBy).length;
+  return html`<aside className=${"pane "+(className||"")} aria-label="目录">
+    <div className="pane-head">
+      <div className="row-between"><div className="seg" role="group" aria-label="视图">
+        <button aria-pressed=${view==="tree"} onClick=${()=>setView("tree")}>树</button>
+        <button aria-pressed=${view==="graph"} onClick=${()=>setView("graph")}>图</button></div>
+        <label className="muted small" style=${{display:"flex",alignItems:"center",gap:"6px",cursor:"pointer"}}><input id="show-old" type="checkbox" checked=${showOld} onChange=${e=>setShowOld(e.target.checked)}/>已取代 ${oldCount}</label>
+      </div>
+    </div>
+    ${focus?html`<div className="focus-bar"><button className="link" onClick=${()=>setFocus(null)}>全部</button>${D.crumbs(focus).map((t,i)=>html`<span key=${i}> / ${t}</span>`)}</div>`:null}
+    <nav className="tree">
+      ${tops.map(id=>html`<${TreeNode} key=${id} D=${D} id=${id} depth=${0} cur=${cur} open=${open} setOpen=${setOpen} pick=${pick} showOld=${showOld} setFocus=${setFocus}/>`)}
+      ${!focus&&D.orphans.length?html`<div className="tree-section" style=${{color:"var(--warn)"}}>游离记录 ${D.orphans.length}</div>`:null}
+      ${(focus?[]:D.orphans).map(id=>html`<button key=${id} className="node" style=${{paddingLeft:"30px"}} aria-current=${cur===id} onClick=${()=>pick(id)}><span className=${"trust "+(TRUST[D.by[id].trust]||TRUST.none)[2]}></span><span className="lbl">${D.by[id].title}</span></button>`)}
+    </nav>
+    <div className="legend"><span><span className="trust t-ok"></span>有依据</span><span><span className="trust t-none"></span>未核实</span><span><span className="trust t-bad"></span>有争议</span></div>
+  </aside>`;
+}
+
+function Original({r,focusCite}){
+  if(!r.original)return html`<p className="muted">这条记录是在讨论中直接写下的，没有单独的原始记录。</p>`;
+  const parts=r.original.split(/\[\[(\w+)\]\]/);
+  // 把每段引用前的原文切出引文并高亮
+  const nodes=[];let buf="";
+  for(let i=0;i<parts.length;i++){
+    if(i%2===0){buf+=parts[i];continue}
+    const key=parts[i];const quote=(r.cites||{})[key];
+    const at=quote?buf.lastIndexOf(quote):-1;
+    if(at>=0){nodes.push(buf.slice(0,at));nodes.push(html`<mark key=${key} id=${"cite-"+key} className=${focusCite===key?"focus":""}>${quote}</mark>`);buf=buf.slice(at+quote.length)}
+  }
+  nodes.push(buf);
+  return html`<div><div className="original">${nodes}</div></div>`;
+}
+
+function Reader({D,id,pick,tab,setTab,openDrawer}){
+  const r=D.by[id];const [focusCite,setFocusCite]=useState(null);
+  const rootId=D.rootOf(id);const path=D.by[rootId]&&D.by[rootId].root?D.pathOf(rootId):[id];
+  const pos=path.indexOf(id);const t=TRUST[r.trust]||TRUST.none;
+  const rels=REL.filter(x=>x.from===id||x.to===id);
+  useEffect(()=>{setFocusCite(null)},[id]);
+  useEffect(()=>{if(tab==="original"&&focusCite){const el=document.getElementById("cite-"+focusCite);el&&el.scrollIntoView({block:"center",behavior:"smooth"})}},[tab,focusCite]);
+  const relList=(label,items)=>items.length?html`<div className="rel-group"><div className="label" style=${{marginTop:0}}>${label}</div>${items.map(x=>html`<button className="rel" key=${x} onClick=${()=>pick(x)}><span className=${"trust "+(TRUST[D.by[x].trust]||TRUST.none)[2]}></span><span style=${{flex:1}}>${D.by[x].title}</span><span className="muted small">${D.crumbs(x).slice(0,-1).join(" / ")}</span></button>`)}</div>`:null;
+  return html`<div>
+    <div className="pathbar">
+      <button className="btn btn-sm only-narrow" onClick=${openDrawer}>${Icon.menu}目录</button>
+      <div className="crumbs">${D.crumbs(id).join(" / ")}</div>
+      ${pos>=0?html`<span className="pos">阅读路径 ${pos+1} / ${path.length}</span>
+        <button className="btn btn-sm" disabled=${pos<=0} onClick=${()=>pick(path[pos-1])}>上一篇</button>
+        <button className="btn btn-sm btn-primary" disabled=${pos>=path.length-1} onClick=${()=>pick(path[pos+1])}>下一篇</button>`:null}
+    </div>
+    <article className="reader">
+      ${r.supersededBy?html`<div className="notice">这条记录已被取代，不在阅读路径中。<button className="link" onClick=${()=>pick(r.supersededBy)}>去看取代它的“${D.by[r.supersededBy].title}”</button></div>`:null}
+      ${r.orphan?html`<div className="notice">这条记录没有挂在任何树上，新窗口的阅读路径读不到它。周末复核已建议把它挂到“理论对照”下。</div>`:null}
+      <div className="chips">
+        ${r.root?html`<${Chip} cls="chip-accent">树的根<//>`:html`<${Chip} cls=${t[1]} dot>${t[0]}<//>`}
+        ${r.decision?html`<${Chip} cls="chip-warn">你的决定<//>`:null}
+        <span className="chip">更新于 ${r.updated}</span>
+      </div>
+      <h1 className="title">${r.title}</h1>
+      <p className="lead">${r.purpose}</p>
+      <div className="tabs" role="tablist">
+        ${[["body","内容"],["original","原始记录"],["rel",rels.length?"关联 "+rels.length:"关联"],["hist","历史"]].map(([k,l])=>html`<button key=${k} role="tab" aria-selected=${tab===k} onClick=${()=>setTab(k)}>${l}</button>`)}
+      </div>
+      ${tab==="body"?html`<div>
+        ${r.root?html`<div className="root-state"><div className="label">目标</div><div>${r.state.goal}</div><div className="label" style=${{marginTop:"12px"}}>现状</div><div>${r.state.progress}</div></div>
+          <button className="btn btn-primary" style=${{marginTop:"14px"}} onClick=${()=>pick(path[1])}>开始阅读第一篇</button>`:null}
+        ${r.kp.length?html`<div className="label">关键结论</div><ul className="kp">${r.kp.map((k,i)=>html`<li key=${i}><span className="txt">${k.t}</span>${k.c?html`<button className="cite" title="在原始记录里查看" onClick=${()=>{setFocusCite(k.c);setTab("original")}}>出处</button>`:null}</li>`)}</ul>`:null}
+        ${r.detail?html`<div className="label">详细内容</div><div className="prose"><p>${r.detail}</p></div>`:null}
+      </div>`:null}
+      ${tab==="original"?html`<${Original} r=${r} focusCite=${focusCite}/>`:null}
+      ${tab==="rel"?html`<div>
+        ${relList("支持它的",REL.filter(x=>x.to===id&&x.type==="supports").map(x=>x.from))}
+        ${relList("它支持的",REL.filter(x=>x.from===id&&x.type==="supports").map(x=>x.to))}
+        ${relList("与它矛盾",REL.filter(x=>x.type==="contradicts"&&(x.from===id||x.to===id)).map(x=>x.from===id?x.to:x.from))}
+        ${relList("取代了",REL.filter(x=>x.from===id&&x.type==="supersedes").map(x=>x.to))}
+        ${relList("被它取代",REL.filter(x=>x.to===id&&x.type==="supersedes").map(x=>x.from))}
+        ${rels.length?null:html`<p className="muted">这条记录还没有和其他记录建立关系。归属关系见上方路径。</p>`}
+      </div>`:null}
+      ${tab==="hist"?html`<ul className="hist">${(HISTORY[id]||[{t:r.updated,w:"新建",by:"Agent",n:""}]).map((h,i)=>html`<li key=${i}><div><b>${h.w}</b> <span className="muted small">· ${h.by} · ${h.t}</span></div>${h.n?html`<div className="muted small">${h.n}</div>`:null}</li>`)}</ul>`:null}
+    </article>
+  </div>`;
+}
+
+function Graph({D,cur,pick}){
+  const rootId=D.by[cur]&&D.rootOf(cur);const base=D.by[rootId]&&D.by[rootId].root?rootId:D.roots[0];
+  const order=[];const depth={};const walk=(id,d)=>{if(!D.valid(id))return;order.push(id);depth[id]=d;(D.kids[id]||[]).forEach(k=>walk(k,d+1))};walk(base,0);
+  const W=220,H=36,GY=10;const pos={};
+  order.forEach((id,i)=>{pos[id]={x:16+depth[id]*36,y:16+i*(H+GY)}});
+  const maxX=Math.max(...order.map(id=>pos[id].x))+W+16,maxY=16+order.length*(H+GY);
+  const edges=[];
+  order.forEach(id=>{const p=D.by[id].parent;if(p&&pos[p])edges.push({a:p,b:id,k:"tree"})});
+  REL.forEach(x=>{if(pos[x.from]&&pos[x.to]&&x.type!=="supersedes")edges.push({a:x.from,b:x.to,k:x.type})});
+  const sel=D.by[cur];
+  return html`<div className="graph-wrap">
+    <div className="row-between" style=${{marginBottom:"12px"}}><h2>${D.by[base].title}</h2>
+      <div className="legend" style=${{border:0,padding:0}}><span><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="var(--line)" stroke-width="2"/></svg>归属</span><span><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="var(--accent)" stroke-width="2"/></svg>支持</span><span><svg width="22" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 3"/></svg>矛盾</span></div></div>
+    <div className="graph-box"><svg className="graph" width=${maxX+80} height=${maxY} viewBox=${`0 0 ${maxX+80} ${maxY}`} role="img" aria-label="记录关系图">
+      ${edges.map((e,i)=>{const a=pos[e.a],b=pos[e.b];
+        if(e.k==="tree"){const x1=a.x+12,y1=a.y+H,x2=b.x,y2=b.y+H/2;return html`<path key=${i} d=${`M${x1} ${y1} V${y2} H${x2}`} fill="none" stroke="var(--line)" stroke-width="1.5"/>`}
+        const x1=a.x+W,y1=a.y+H/2,x2=b.x+W,y2=b.y+H/2,cx=Math.max(x1,x2)+40+Math.abs(y2-y1)*.15;
+        return html`<path key=${i} d=${`M${x1} ${y1} C${cx} ${y1} ${cx} ${y2} ${x2} ${y2}`} fill="none" stroke=${e.k==="contradicts"?"var(--bad)":"var(--accent)"} stroke-width="1.8" stroke-dasharray=${e.k==="contradicts"?"5 4":"0"}/>`})}
+      ${order.map(id=>{const r=D.by[id],p=pos[id],on=id===cur;const t=TRUST[r.trust]||TRUST.none;
+        return html`<g key=${id} transform=${`translate(${p.x},${p.y})`} style=${{cursor:"pointer"}} onClick=${()=>pick(id,true)}>
+          <rect width=${W} height=${H} rx="9" fill=${on?"var(--accent-soft)":"var(--surface)"} stroke=${on?"var(--accent)":"var(--line)"} stroke-width=${on?2:1}/>
+          ${r.root?null:html`<circle cx="14" cy=${H/2} r="4" fill=${t[2]==="t-ok"?"var(--ok)":t[2]==="t-bad"?"var(--bad)":"var(--muted)"}/>`}
+          <text x=${r.root?12:26} y=${H/2+4.5} fontSize="12.5" fontWeight=${r.root?600:400} fill="var(--fg)" style=${{fontFamily:"var(--sans)"}}>${r.title.length>14?r.title.slice(0,14)+"…":r.title}</text>
+          <title>${r.title}</title>
+        </g>`})}
+    </svg></div>
+    ${sel?html`<div className="card graph-preview"><div className="row-between"><div><div className="muted small">${D.crumbs(cur).slice(0,-1).join(" / ")}</div><h3 style=${{fontFamily:"var(--serif)",fontSize:"17px"}}>${sel.title}</h3></div><button className="btn btn-primary btn-sm" onClick=${()=>pick(cur,false,true)}>读全文</button></div><p style=${{margin:"8px 0 0"}}>${sel.purpose}</p></div>`:null}
+  </div>`;
+}
+
+function Library({D,cur,setCur,notes,goNote}){
+  const [view,setView]=useState("tree");const [tab,setTab]=useState("body");const [drawer,setDrawer]=useState(false);
+  const wrap=useRef(null);
+  const pick=(id,stayGraph,toTree)=>{setCur(id);setDrawer(false);if(toTree)setView("tree");if(!stayGraph){setTab("body");wrap.current&&wrap.current.scrollTo({top:0})}};
+  useEffect(()=>{const k=e=>{if(e.key==="Escape")setDrawer(false)};addEventListener("keydown",k);return()=>removeEventListener("keydown",k)},[]);
+  const pane=cls=>html`<${Pane} D=${D} cur=${cur} pick=${id=>pick(id)} view=${view} setView=${v=>{setView(v);setDrawer(false)}} notes=${notes} goNote=${goNote} className=${cls}/>`;
+  return html`<div className="lib">
+    ${pane("")}
+    <div className="reader-wrap" ref=${wrap}>
+      ${view==="graph"?html`<div><div className="pathbar"><button className="btn btn-sm only-narrow" onClick=${()=>setDrawer(true)}>${Icon.menu}目录</button><div className="crumbs">关系图</div><button className="btn btn-sm" onClick=${()=>setView("tree")}>回到阅读</button></div><${Graph} D=${D} cur=${cur} pick=${pick}/></div>`
+        :html`<${Reader} D=${D} id=${cur} pick=${pick} tab=${tab} setTab=${setTab} openDrawer=${()=>setDrawer(true)}/>`}
+    </div>
+    ${drawer?html`<div><div className="drawer-scrim" onClick=${()=>setDrawer(false)}></div>${pane("drawer")}</div>`:null}
+  </div>`;
+}
+
+/* ---------- 评审 ---------- */
+function Diff({before,after}){
+  const parts=diffChars(before,after);
+  return html`<div className="diff">
+    <div className="diff-col"><div className="label">原来</div>${parts.filter(p=>p.k!=="+").map((p,i)=>p.k==="-"?html`<del key=${i}>${p.s}</del>`:html`<span key=${i}>${p.s}</span>`)}</div>
+    <div className="diff-col"><div className="label">改为</div>${parts.filter(p=>p.k!=="-").map((p,i)=>p.k==="+"?html`<ins key=${i}>${p.s}</ins>`:html`<span key=${i}>${p.s}</span>`)}</div>
+  </div>`;
+}
+
+const depName=id=>{const d=CHANGES0.find(x=>x.id===id);return d?d.after:id};
+function Item({c,D,st,act,cm}){
+  const [mode,setMode]=useState(null);const [text,setText]=useState(c.after);const [cmt,setCmt]=useState("");
+  const editing=mode==="edit";
+  const commentBox=html`<div><label className="small muted" htmlFor=${"cmt-"+c.id}>给下次复核的意见（可选）</label>
+    <textarea id=${"cmt-"+c.id} className="edit-area" style=${{minHeight:"64px"}} value=${cmt} placeholder="例如：这里的条件是我故意省略的，不要补。" onChange=${e=>setCmt(e.target.value)}></textarea></div>`;
+  const blockedBy=(c.deps||[]).filter(d=>st[d]!=="accepted");
+  const invalid=(c.deps||[]).some(d=>st[d]==="rejected");
+  const s=invalid?"invalid":st[c.id];
+  const tgt=D.by[c.target];
+  return html`<div className="item">
+    <div className="item-head"><span className="item-title">${tgt?tgt.title:c.type}${c.field?html`<span className="muted" style=${{fontWeight:400}}> · ${c.field==="kp"?"关键结论":"详细内容"}</span>`:null}</span>
+      ${s==="accepted"?html`<span className="state-line ic-ok">已接受</span>`:s==="rejected"?html`<span className="state-line muted">已拒绝</span>`:s==="invalid"?html`<span className="state-line" style=${{color:"var(--warn)"}}>已失效</span>`:null}
+    </div>
+    ${c.upgraded?html`<div className="notice" style=${{marginTop:"10px",marginBottom:0}}>${c.upgraded}</div>`:null}
+    ${c.ask?html`<div className="choice">${c.before.split("\n").length?null:null}
+      <div className="card"><div className="label" style=${{marginTop:0}}>记录 A · 你的决定</div><div>${c.before}</div></div>
+      <div className="card"><div className="label" style=${{marginTop:0}}>记录 B · 你的决定</div><div>${c.after}</div></div></div>`
+      :editing?html`<textarea id=${"edit-"+c.id} className="edit-area" value=${text} onChange=${e=>setText(e.target.value)}></textarea>`
+      :html`<${Diff} before=${c.before} after=${c.after}/>`}
+    <p className="why">${c.reason}${c.cite?` 原文写着“${c.cite}”`:""}</p>
+    ${c.checks.length?html`<div className="checks">${c.checks.map((k,i)=>html`<${Chip} key=${i} cls=${k.ok?"chip-ok":"chip-bad"}>${k.ok?"✓":"✗"} ${k.l}<//>`)}</div>`:null}
+    ${cm[c.id]?html`<div className="small" style=${{margin:"0 0 8px",padding:"8px 10px",borderRadius:"8px",background:"var(--surface-2)"}}>你的意见：${cm[c.id]}<span className="muted"> · 下次复核会先读到这条</span></div>`:null}
+    ${s==="invalid"?html`<div className="small" style=${{color:"var(--warn)"}}>它依赖的“${depName(c.deps[0])}”被拒绝了，这项改动不再成立，下次复核会重新考虑。</div>`
+      :s?html`<button className="btn btn-sm btn-ghost" onClick=${()=>act(c.id,null)}>撤回</button>`
+      :c.ask?html`<div className="actions">${c.options.map((o,i)=>html`<button key=${i} className=${"btn btn-sm"+(i===0?" btn-primary":"")} onClick=${()=>act(c.id,"accepted",o)}>${o}</button>`)}</div>`
+      :mode==="reject"?html`<div>${commentBox}<div className="actions"><button className="btn btn-sm btn-danger" onClick=${()=>{act(c.id,"rejected",null,null,cmt.trim());setMode(null)}}>确认拒绝</button><button className="btn btn-sm" onClick=${()=>setMode(null)}>取消</button></div></div>`
+      :html`<div className="actions">
+        ${editing?html`<div style=${{width:"100%"}}>${commentBox}<div className="actions"><button className="btn btn-sm btn-primary" onClick=${()=>{act(c.id,"accepted",null,text,cmt.trim());setMode(null)}}>保存并接受</button><button className="btn btn-sm" onClick=${()=>{setMode(null);setText(c.after)}}>取消</button></div></div>`
+        :html`<button className="btn btn-sm btn-primary" disabled=${blockedBy.length>0} onClick=${()=>act(c.id,"accepted")}>接受</button>
+          <button className="btn btn-sm btn-danger" onClick=${()=>setMode("reject")}>拒绝</button>
+          ${c.field?html`<button className="btn btn-sm" onClick=${()=>setMode("edit")}>修改后接受</button>`:null}
+          ${blockedBy.length?html`<span className="small muted">先接受“${depName(blockedBy[0])}”</span>`:null}`}
+      </div>`}
+  </div>`;
+}
+
+function Review({D,st,act,actGroup,cm}){
+  const [open,setOpen]=useState({g2:true,g4:true});
+  const isDone=c=>!!st[c.id]||(c.deps||[]).some(d=>st[d]==="rejected");
+  const counts={total:CHANGES0.length,done:CHANGES0.filter(isDone).length};
+  return html`<div className="page">
+    <div className="page-head"><div><div className="eyebrow">周末复核 · 10 月 25–26 日</div><h1>周末改了什么</h1></div></div>
+    <div className="stats">
+      <div className="card stat"><div className="muted small">已查记录</div><div className="n">18 / 18</div></div>
+      <div className="card stat"><div className="muted small">运行时长</div><div className="n">31 小时</div></div>
+      <div className="card stat"><div className="muted small">提出改动</div><div className="n">${counts.total}</div></div>
+      <div className="card stat"><div className="muted small">已处理</div><div className="n">${counts.done} / ${counts.total}</div>
+        <div className="bar" role="progressbar" aria-valuemin="0" aria-valuemax=${counts.total} aria-valuenow=${counts.done}><span style=${{width:(counts.done/counts.total*100)+"%"}}></span></div></div>
+    </div>
+    ${GROUPS.map(g=>{const items=CHANGES0.filter(c=>c.group===g.id);const left=items.filter(c=>!st[c.id]&&!(c.deps||[]).some(d=>st[d]==="rejected")).length;const rk=RISK[g.risk];const isOpen=!!open[g.id];
+      const canAll=g.risk==="low"&&left>0&&items.every(c=>c.checks.every(k=>k.ok));
+      return html`<div className="card group" key=${g.id}>
+        <button className="group-head" aria-expanded=${isOpen} onClick=${()=>setOpen(o=>({...o,[g.id]:!isOpen}))}>
+          <span className=${"risk "+rk[2]}></span>
+          <div style=${{flex:1,minWidth:0}}><div style=${{display:"flex",gap:"8px",alignItems:"center",flexWrap:"wrap"}}><b>${g.scope}</b><span className="muted">·</span><span>${g.type}</span><${Chip} cls=${rk[1]}>${rk[0]}<//></div>
+            <div className="muted small" style=${{marginTop:"2px"}}>${g.sum}</div></div>
+          <span className="muted small" style=${{whiteSpace:"nowrap"}}>${left?`${left} 处待处理`:"已处理"}</span>${Icon.chev(isOpen)}
+        </button>
+        ${isOpen?html`<div className="group-body">
+          ${canAll?html`<div className="row-between" style=${{padding:"10px 0"}}><span className="small muted">这一组全部通过程序比对，可以整组接受。</span><button className="btn btn-sm btn-primary" onClick=${()=>actGroup(items.map(c=>c.id))}>整组接受</button></div>`:null}
+          ${items.map(c=>html`<${Item} key=${c.id} c=${c} D=${D} st=${st} act=${act} cm=${cm}/>`)}
+        </div>`:null}
+      </div>`})}
+    <p className="muted small">拒绝或修改时留下的意见，会在下次复核开始时交给 Agent，就像合并请求里的评审意见。</p>
+  </div>`;
+}
+
+/* ---------- 笔记 ---------- */
+function Notes({notes,setNotes,cur,setCur}){
+  const n=notes.find(x=>x.id===cur)||notes[0];const [saved,setSaved]=useState(true);
+  const upd=(k,v)=>{setNotes(ns=>ns.map(x=>x.id===n.id?{...x,[k]:v}:x));setSaved(false);clearTimeout(window.__nt);window.__nt=setTimeout(()=>setSaved(true),700)};
+  const add=()=>{const id="n"+Date.now();setNotes(ns=>[{id,title:"",body:"",t:"刚刚"},...ns]);setCur(id)};
+  return html`<div className="notes">
+    <aside className="pane note-side"><div className="pane-head"><div className="row-between"><h2>笔记</h2><button className="btn btn-sm btn-primary" onClick=${add}>记一笔</button></div></div>
+      <div className="note-list">${notes.map(x=>html`<button key=${x.id} className="note-item" aria-current=${x.id===n.id} onClick=${()=>setCur(x.id)}><div style=${{fontWeight:500}}>${x.title||"未命名笔记"}</div><div className="muted small" style=${{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>${x.body||"空白"}</div></button>`)}</div></aside>
+    <div className="main"><div className="note-editor">
+      <div className="row-between" style=${{marginBottom:"14px"}}><span className="muted small">${saved?"已保存":"正在保存…"}</span><button className="btn btn-sm only-narrow" style=${{display:"none"}} onClick=${add}>记一笔</button></div>
+      <input id="note-title" className="note-title" value=${n.title} placeholder="标题" onChange=${e=>upd("title",e.target.value)}/>
+      <textarea id="note-body" className="note-body" value=${n.body} placeholder="直接写。这里不需要填任何格式。" onChange=${e=>upd("body",e.target.value)}></textarea>
+    </div></div>
+  </div>`;
+}
+
+function Settings(){
+  return html`<div className="page" style=${{maxWidth:"760px"}}>
+    <div className="page-head"><div><div className="eyebrow">设置</div><h1>设置</h1></div></div>
+    <div className="stack">
+      <div className="card row-between" style=${{padding:"14px 16px"}}><div><div style=${{fontWeight:500}}>库位置</div><div className="muted small">一个库可以放任意多棵树</div></div><span style=${{fontFamily:"var(--mono)",fontSize:"13px"}}>D:\\EGG\\spring-home</span></div>
+      <div className="card row-between" style=${{padding:"14px 16px"}}><div><div style=${{fontWeight:500}}>备份</div><div className="muted small">上次 10-26 03:00 · 整个库复制一份，可用来恢复</div></div><button className="btn btn-sm">立即备份</button></div>
+    </div>
+    <p className="proto">这是界面原型，用的是示例数据，不连接真实知识库，所有改动只存在于当前页面。</p>
+  </div>`;
+}
+
+/* ---------- 应用 ---------- */
+const ROUTES=["home","notes","library","review","settings"];
+function App(){
+  const initial=ROUTES.includes(location.hash.slice(1))?location.hash.slice(1):"home";
+  const [route,setRoute]=useState(initial);
+  const [records,setRecords]=useState(SEED);
+  const [cur,setCur]=useState("ks-run1");
+  const [notes,setNotes]=useState(NOTES0);const [noteCur,setNoteCur]=useState("n1");
+  const [st,setSt]=useState({});const [cm,setCm]=useState({});
+  const [toasts,setToasts]=useState([]);
+  const [cmd,setCmd]=useState(false);
+  const [log,setLog]=useState([
+    {id:"l1",ok:true,title:"信息分类与变化矩阵",t:"16:30"},
+    {id:"l2",ok:false,title:"摘要不设硬上限",why:"关键结论缺少原文引用",tries:2,t:"15:28"},
+    {id:"l3",ok:true,title:"摘要不设硬上限，按内容长度给比例",t:"15:30"},
+    {id:"l4",ok:true,title:"必须问人的三条规则",t:"15:12"},
+  ]);
+  const D=useMemo(()=>derive(records),[records]);
+  const toast=(text,bad)=>{const id=Math.random();setToasts(t=>[...t,{id,text,bad}]);setTimeout(()=>setToasts(t=>t.filter(x=>x.id!==id)),3200)};
+  const go=(r,id)=>{setRoute(r);if(id)setCur(id);try{history.replaceState(null,"","#"+r)}catch(e){}};
+  useEffect(()=>{const k=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();setCmd(c=>!c)}};addEventListener("keydown",k);return()=>removeEventListener("keydown",k)},[]);
+  const act=(id,state,option,edited,comment)=>{
+    const c=CHANGES0.find(x=>x.id===id);
+    setSt(s=>{const n={...s};if(state)n[id]=state;else delete n[id];return n});
+    setCm(m=>{const n={...m};if(state&&comment)n[id]=comment;else if(!state)delete n[id];return n});
+    if(state==="accepted"&&c.field==="detail"){setRecords(rs=>rs.map(r=>r.id===c.target?{...r,detail:edited||c.after,updated:"刚刚"}:r))}
+    if(state==="accepted"&&c.id==="c8"){setRecords(rs=>rs.map(r=>r.id==="orph1"?{...r,parent:"theory",orphan:false}:r))}
+    if(state==="accepted")toast(option?`已按你的决定处理：${option}`:"已接受，写入了新版本");
+    else if(state==="rejected")toast("已拒绝"+((CHANGES0.some(x=>(x.deps||[]).includes(id)))?"，依赖它的改动随之失效":""));
+    else toast("已撤回");
+  };
+  const actGroup=ids=>{ids.forEach(id=>{if(!st[id])act(id,"accepted")})};
+  const pending=CHANGES0.filter(c=>!st[c.id]&&!(c.deps||[]).some(d=>st[d]==="rejected")).length;
+  const simulate=()=>{const ok=Math.random()>.3;const e=ok?{id:"s"+Date.now(),ok:true,title:"界面原型：资料页与评审页",t:"刚刚"}:{id:"s"+Date.now(),ok:false,title:"界面原型：资料页与评审页",why:"“这是在做什么”超过 60 字",tries:1,t:"刚刚"};setLog(l=>[e,...l]);toast(ok?"已归档：界面原型：资料页与评审页":"归档被拒：“这是在做什么”超过 60 字",!ok)};
+  const navItems=[["home","首页",Icon.home],["notes","笔记",Icon.note],["library","资料",Icon.lib],["review","评审",Icon.review]];
+  return html`<div className="app">
+    <nav className="nav" aria-label="主导航">
+      <div className="brand">Info <i>Spring</i></div>
+      <button className="search-btn" onClick=${()=>setCmd(true)}>${Icon.search}搜索记录<span className="kbd">Ctrl K</span></button>
+      ${navItems.map(([k,l,ic])=>html`<button key=${k} className="nav-btn" aria-current=${route===k?"page":undefined} onClick=${()=>go(k)}>${ic}<span>${l}</span>${k==="review"&&pending?html`<span className="nav-count">${pending}</span>`:null}</button>`)}
+      <div className="nav-spacer"></div>
+      <button className="nav-btn" aria-current=${route==="settings"?"page":undefined} onClick=${()=>go("settings")}>${Icon.gear}<span>设置</span></button>
+    </nav>
+    <main className="main" style=${route==="library"||route==="notes"?{overflow:"hidden"}:null}>
+      ${route==="home"?html`<${Home} D=${D} records=${records} go=${go} pending=${pending} log=${log} simulate=${simulate}/>`:null}
+      ${route==="notes"?html`<${Notes} notes=${notes} setNotes=${setNotes} cur=${noteCur} setCur=${setNoteCur}/>`:null}
+      ${route==="library"?html`<${Library} D=${D} cur=${cur} setCur=${setCur} notes=${notes} goNote=${id=>{setNoteCur(id);go("notes")}}/>`:null}
+      ${route==="review"?html`<${Review} D=${D} st=${st} act=${act} actGroup=${actGroup} cm=${cm}/>`:null}
+      ${route==="settings"?html`<${Settings}/>`:null}
+    </main>
+    <${Command} open=${cmd} onClose=${()=>setCmd(false)} records=${records} onPick=${id=>{setCmd(false);go("library",id)}}/>
+    <${Toasts} items=${toasts}/>
+  </div>`;
+}
+ReactDOM.createRoot(document.getElementById("root")).render(html`<${App}/>`);
+</script>

@@ -1,0 +1,27 @@
+{
+  "schema_version": "info-spring-research-candidate/0.1",
+  "input_token": "DEMO_INPUT_001",
+  "kind": "finding",
+  "title": "示例：配置 P 的两次测量结果不同",
+  "question": "在固定工作负载 W 下，仅改变配置 P 后，测得的周期数如何变化？",
+  "subject": "示例仿真器版本 V 的配置 P",
+  "summary": "示例记录中，P=1 的单次测量为 120 cycles，P=2 的单次测量为 100 cycles。",
+  "scope": {
+    "state": "specified",
+    "description": "纯合成测试数据；固定版本 V、工作负载 W；每种配置只测量一次。"
+  },
+  "details": "不能从这两次测量直接推出性能机制或其他工作负载下的收益。",
+  "evidence": [
+    {
+      "reference_token": "DEMO_REF_001",
+      "quote": "P=1: 120 cycles; P=2: 100 cycles; one run per setting.",
+      "proposed_role": "observation",
+      "reason": "记录了两个配置下的单次观测值，不提供机制证明。"
+    }
+  ],
+  "open_questions": [
+    "尚未重复测量，未评估其他工作负载。"
+  ],
+  "why_keep": "new_observation",
+  "suggested_use": "后续实验设计的观测线索，而非可直接推广的机制结论。"
+}
