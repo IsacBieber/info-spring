@@ -91,3 +91,23 @@ describe("T-05 机械抽取（规则总表 2.6）", () => {
     expect(countNumbers("48 小时，又 48 小时")).toEqual(new Map([[numberKey({ text: "48", value: "48", unit: "小" }), 2]]));
   });
 });
+
+describe("2.6 中文数字的收窄：不表示数量的固定词不算数字", () => {
+  test("统一、一致、一些、一般、唯一、一旦、进一步、万一、千万里的数字字不抽", () => {
+    for (const text of ["要统一口径", "结果一致", "有一些问题", "一般来说", "唯一的办法", "一旦失败", "进一步分析", "万一出错", "千万别删"]) {
+      expect({ text, numbers: tokens(text) }).toEqual({ text, numbers: [] });
+    }
+  });
+
+  test("真正的数量照样抽：一个、两次、三千、第一、甲一", () => {
+    expect(tokens("一个实验")).toEqual([["1", "个"]]);
+    expect(tokens("跑了两次")).toEqual([["2", "次"]]);
+    expect(tokens("三千条")).toEqual([["3000", "条"]]);
+    expect(tokens("第一步")).toEqual([["1", "步"]]);
+    expect(tokens("记录甲一")).toEqual([["1", null]]);
+  });
+
+  test("固定词和数量挨着时只跳过固定词：统一两个版本", () => {
+    expect(tokens("统一两个版本")).toEqual([["2", "个"]]);
+  });
+});

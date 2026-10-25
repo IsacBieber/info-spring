@@ -1,4 +1,20 @@
-﻿/**
+﻿
+/** 会改动记录派生值（P/S）的事件；笔记、文件夹、复核/评审事件不碰 S1–S6。 */
+const RECORD_STATE_EVENTS: ReadonlySet<EventType> = new Set<EventType>([
+  "source_captured",
+  "record_created",
+  "content_revised",
+  "record_moved",
+  "record_superseded",
+  "relation_added",
+  "relation_withdrawn",
+  "decision_marked",
+  "decision_unmarked",
+  "root_state_updated",
+  "judgment_recorded",
+]);
+
+/**
  * 状态类 S1–S6（事件与派生值 3.3），按变化矩阵增量更新（4.1）。
  *
  * 实现说明（与设计文档的差异，已记录在 M3 提交说明里）：
@@ -7,7 +23,7 @@
  *   这仍是 4.2 定义的依据树（父节点、无环、可走到起点），只是不做局部重算；
  *   4.2 的增删边局部算法留到性能里程碑（T-90 之前）再换，接口不变。
  */
-import type { StoredEvent } from "../../../../shared/schema/events";
+import type { EventType, StoredEvent } from "../../../../shared/schema/events";
 import { effectsForCell, matrixRowForEvent, type Direction } from "../matrix";
 import type { TableMeta, TableRow } from "../../store/hash";
 import {
@@ -678,20 +694,22 @@ export function applyState(ctx: ProjectionContext, event: StoredEvent): void {
     onJudgmentRecorded(ctx, event);
   }
 
-  // S4
-  markReviewTodo(ctx, event);
+  if (RECORD_STATE_EVENTS.has(event.type)) {
+    // S4
+    markReviewTodo(ctx, event);
 
-  // S3：只重算受影响的部分（4.2）
-  updateEvidence(ctx, new Set([...eventRecords(ctx, event), ...s1Affected]));
+    // S3：只重算受影响的部分（4.2）
+    updateEvidence(ctx, new Set([...eventRecords(ctx, event), ...s1Affected]));
 
-  // S6
-  for (const recordId of eventTouchedRecords(ctx, event)) touchActivity(ctx, recordId, event.seq);
-  if (
-    event.type === "record_created" ||
-    event.type === "record_moved" ||
-    event.type === "record_superseded"
-  ) {
-    recomputeTreeActivityFor(ctx, rootsTouched(ctx, event));
+    // S6
+    for (const recordId of eventTouchedRecords(ctx, event)) touchActivity(ctx, recordId, event.seq);
+    if (
+      event.type === "record_created" ||
+      event.type === "record_moved" ||
+      event.type === "record_superseded"
+    ) {
+      recomputeTreeActivityFor(ctx, rootsTouched(ctx, event));
+    }
   }
 }
 

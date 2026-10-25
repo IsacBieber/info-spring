@@ -396,6 +396,29 @@ const NUMBER_FRACTION_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*\s*\/\s*\d+(?:[.,]\d+)*
 const NUMBER_POWER_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*\s*\^\s*[-+−]?\d+(?:[.,]\d+)*/;
 const NUMBER_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*(?:%|‰)?/;
 const CHINESE_NUMERAL_PATTERN = /^[零一二三四五六七八九十百千万亿两]+/u;
+
+/**
+ * 含中文数字、但不表示数量的固定词（规则总表 2.6）。这些词里的数字字不算数字，
+ * 否则“统一、一致、一些”这类改写都会被当成数字变了。表是汉语本身的事实，漏了就补词。
+ */
+export const NON_NUMERAL_WORDS = [
+  "统一", "一致", "一些", "一般", "一直", "一起", "一定", "一切", "唯一", "同一", "一样", "一下", "一点",
+  "一边", "一旦", "一面", "一再", "一律", "一向", "一度", "一同", "一贯", "一味", "一齐", "一概", "一并",
+  "一旁", "一来", "一时", "一番", "一阵", "一体", "一心", "一方面", "进一步", "万一", "千万", "万分",
+  "一一", "之一", "不一", "专一", "单一", "纯一", "划一", "整一", "一手", "一口气", "一模一样",
+] as const;
+
+/** 从 index 起，若落在某个“不表示数量的固定词”里，返回从 index 到这个词结尾的长度；否则 0。 */
+export function nonNumeralWordAt(text: string, index: number): number {
+  let skip = 0;
+  for (const word of NON_NUMERAL_WORDS) {
+    // 词可能从 index 之前开始（例如“统一”里的“一”）
+    for (let start = Math.max(0, index - word.length + 1); start <= index; start += 1) {
+      if (text.startsWith(word, start) && start + word.length > index) skip = Math.max(skip, start + word.length - index);
+    }
+  }
+  return skip;
+}
 const CHINESE_DIGITS: ReadonlyMap<string, number> = new Map([
   ["零", 0],
   ["一", 1],
@@ -518,6 +541,11 @@ export function extractNumbers(text: string): NumberToken[] {
       continue;
     }
 
+    const skip = nonNumeralWordAt(text, index);
+    if (skip > 0 && CHINESE_NUMERAL_PATTERN.test(rest)) {
+      index += skip;
+      continue;
+    }
     const chinese = CHINESE_NUMERAL_PATTERN.exec(rest);
     if (chinese !== null) {
       const raw = chinese[0];

@@ -18,6 +18,7 @@ import {
   countNegations,
   countNumbers,
   countTerms,
+  nonNumeralWordAt,
   normalizeText,
   splitSentences,
 } from "../../../shared/text";
@@ -92,6 +93,18 @@ interface Span {
 }
 
 const NUMBER_SPAN = /[-+−]?\d+(?:[.,]\d+)*(?:%|‰)?(?:\/\d+|\^\d+)?|[零一二三四五六七八九十百千万亿两]+/gu;
+
+/** 数字的位置：与 extractNumbers 同一口径，“统一、一致”这类固定词里的数字字不算。 */
+function numberSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  for (const match of text.matchAll(NUMBER_SPAN)) {
+    const index = match.index ?? 0;
+    if (/^[零一二三四五六七八九十百千万亿两]/u.test(match[0]) && nonNumeralWordAt(text, index) > 0) continue;
+    const start = Array.from(text.slice(0, index)).length;
+    spans.push({ start, end: start + Array.from(match[0]).length });
+  }
+  return spans;
+}
 const TERM_SPAN = /[A-Za-z_][A-Za-z0-9_.\-/]*/gu;
 
 /** 按 Unicode 字符计的区间（与 diffChars 的下标一致）。 */
@@ -122,7 +135,7 @@ function wordSpans(text: string, words: readonly string[]): Span[] {
 }
 
 const CATEGORIES = [
-  { category: "数字", spans: (text: string) => charSpans(text, NUMBER_SPAN), count: (text: string) => countNumbers(text) },
+  { category: "数字", spans: (text: string) => numberSpans(text), count: (text: string) => countNumbers(text) },
   { category: "术语", spans: (text: string) => charSpans(text, TERM_SPAN), count: (text: string) => countTerms(text) },
   { category: "否定词", spans: (text: string) => wordSpans(text, NEGATION_WORDS), count: (text: string) => countNegations(text) },
   { category: "条件词", spans: (text: string) => wordSpans(text, CONDITION_WORDS), count: (text: string) => countConditions(text) },
