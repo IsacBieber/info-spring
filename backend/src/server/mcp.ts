@@ -59,7 +59,7 @@ export class McpConnection {
       return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "tool", reason: `没有这个工具：${name}`, next: "看工具列表，或调 guide" }] };
     }
     const result = await this.call({ op: name, input, session: this.reviewing });
-    if (!result.ok) return { ok: false, errors: result.errors };
+    if (!result.ok) return result.result === undefined ? { ok: false, errors: result.errors } : { ok: false, result: result.result, errors: result.errors };
     if (name === "review_start") {
       const runId = (result.result as { run?: { run_id?: unknown } } | undefined)?.run?.run_id;
       if (typeof runId === "string") this.reviewing = runId;

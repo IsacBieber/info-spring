@@ -3,15 +3,16 @@
  *
  * 两部分：
  * 1. 66 格结构断言：每格的首效果与《信息分类与变化矩阵》3.3 一致（表在测试里独立抄一份，
- *    不 import src/domain/matrix，避免“实现自己验自己”）；最后一行的 6 格必须标 delegated。
+ *    不 import src/engine/matrix，避免“实现自己验自己”）；最后一行的 6 格必须标 delegated。
  * 2. 每行至少一个见证场景：实际写入后，(a) 全库派生值与参考实现一致；
  *    (b) 该行“查”的方向按场景断言被标为待复核（S4 = 该事件 seq）。
  *    “并/问”格的执行在 M4 的写入检查（T-30）里，这里只验证矩阵标对了。
  */
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
-import { DIRECTIONS, MATRIX_ROWS, matrixCells } from "../../src/domain/matrix";
-import { DERIVED_TABLES, type Store } from "../../src/store/store";
+import { DIRECTIONS, MATRIX_ROWS, matrixCells } from "../../src/engine/matrix";
+import type { Library as Store } from "../../src/engine/library";
+import { VIEW_METAS as DERIVED_TABLES } from "../../src/engine/views";
 import { computeOracle } from "../oracle/p";
 import { computeStateOracle } from "../oracle/s";
 import { baseScenario, SOURCE_TEXT } from "../fixtures/scenario";

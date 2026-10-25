@@ -2,9 +2,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildServer } from "../../src/mcp/stdio";
-import { SCENE_TEXT, SCENES, TOOLS } from "../../src/mcp/tools";
-import { openTempStore } from "../store/helpers";
+import { buildMcpServer } from "../../src/server/mcp";
+import { SCENE_TEXT, SCENES, TOOLS } from "../../src/server/tools";
+import { mcpOf, openTempStore } from "../store/helpers";
 
 const REPO_ROOT = join(import.meta.dir, "../../..");
 const DOC = readFileSync(join(REPO_ROOT, "docs/design/2026-10-26-Agent接入.md"), "utf8");
@@ -47,7 +47,7 @@ describe("M13 MCP SDK 与逐字文本", () => {
   test("SDK stdio 服务可构建", () => {
     const { store, cleanup } = openTempStore();
     try {
-      const server = buildServer(store);
+      const server = buildMcpServer(mcpOf(store));
       expect(server).toBeDefined();
     } finally {
       cleanup();

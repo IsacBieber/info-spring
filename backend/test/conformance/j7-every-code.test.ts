@@ -11,12 +11,13 @@ import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
 import type { ProposalInput } from "../../../shared/schema/requests";
 import { ERRORS } from "../../../shared/schema/errors";
-import { McpConnection } from "../../src/mcp/server";
-import { acceptGroup, decide, undo } from "../../src/review/queue";
-import { finish, next, start, submit, type BlockResult } from "../../src/review/run";
-import type { Store } from "../../src/store/store";
-import { commit } from "../../src/write/commit";
-import { openTempStore } from "../store/helpers";
+import { McpConnection } from "../../src/server/mcp";
+import { dispatch } from "../../src/server/dispatch";
+import { acceptGroup, decide, undo } from "../../src/ops/queue";
+import { finish, next, start, submit, type BlockResult } from "../../src/ops/review";
+import type { Library as Store } from "../../src/engine/library";
+import { commit } from "../../src/ops/write";
+import { asAgent, asUser, ctxOf, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T08:00:00+08:00";
 const WRITER = "agent:writer";
@@ -48,11 +49,11 @@ interface Env {
   readonly store: Store;
 }
 
-function withStore<T>(extra: NewEvent[], body: (env: Env) => T): T {
+async function withStore<T>(extra: NewEvent[], body: (env: Env) => Promise<T>): Promise<T> {
   const { store, cleanup } = openTempStore();
   try {
     store.appendEvents([...baseline(), ...extra]);
-    return body({ store });
+    return await body({ store });
   } finally {
     cleanup();
   }
@@ -86,7 +87,7 @@ interface Outcome {
 }
 
 function commitOutcome(store: Store, body: Record<string, unknown>, actor = WRITER): Outcome {
-  const result = commit(store, body, { entry: "cli", actor, at: AT });
+  const result = commit(ctxOf(store, { entry: "cli", actor, at: AT }), body);
   if (result.ok) return { codes: result.warnings.map((item) => item.code), details: result.warnings };
   return { codes: [...result.errors.map((item) => item.code), ...result.questions.map((item) => item.code)], details: [...result.errors, ...result.questions.map((item) => ({ code: item.code, reason: item.ask, next: "问用户" }))] };
 }
@@ -100,9 +101,9 @@ function snapshot(store: Store): string {
 
 /** 复核用：开一次复核，取一块。 */
 function reviewBlock(store: Store, actor = REVIEWER): { runId: string; block: BlockResult } {
-  const run = start(store, "全库", actor);
+  const run = start(asAgent(store, actor), "全库");
   const runId = run.run?.run_id ?? "";
-  const result = next(store, runId, 100_000);
+  const result = next(asAgent(store), runId, 100_000);
   if ("ok" in result) throw new Error("取块失败");
   return { runId, block: result };
 }
@@ -122,7 +123,7 @@ function proposal(target: string, value: string, extra: Partial<ProposalInput> =
 }
 
 function submitOutcome(store: Store, runId: string, body: Record<string, unknown>, actor = REVIEWER): Outcome {
-  const result = submit(store, { run_id: runId, ...body }, actor);
+  const result = submit(asAgent(store, actor), { run_id: runId, ...body });
   return { codes: [...result.errors.map((item) => item.code), ...result.warnings.map((item) => item.code)], details: [...result.errors, ...result.warnings] };
 }
 
@@ -132,7 +133,7 @@ function submitOutcome(store: Store, runId: string, body: Record<string, unknown
 interface Case {
   readonly setup?: (env: Env) => Record<string, unknown>;
   readonly extra?: NewEvent[];
-  readonly trigger: (env: Env, prepared: Record<string, unknown>) => Outcome;
+  readonly trigger: (env: Env, prepared: Record<string, unknown>) => Outcome | Promise<Outcome>;
   /** NO_EFFECT 是“自动”：照常返回成功，只在回执里提示。 */
   readonly okWithWarning?: true;
 }
@@ -141,7 +142,7 @@ const CASES: Readonly<Record<string, Case>> = {
   FORMAT_INVALID: { trigger: ({ store }) => commitOutcome(store, { token: token(store, ["R"]), ops: [] }) },
   IDEMPOTENCY_CONFLICT: {
     setup: ({ store }) => {
-      commit(store, { ...request(store, ["R"], [validCreate()]), request_id: "req-fixed" }, { entry: "cli", actor: WRITER, at: AT });
+      commit(ctxOf(store, { entry: "cli", actor: WRITER, at: AT }), { ...request(store, ["R"], [validCreate()]), request_id: "req-fixed" });
       return {};
     },
     trigger: ({ store }) => commitOutcome(store, { ...request(store, ["R"], [validCreate({ title: "另一条" })]), request_id: "req-fixed" }),
@@ -163,13 +164,12 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   REVIEW_SESSION_CANNOT_COMMIT: {
     setup: ({ store }) => {
-      process.env["SPRING_MODEL"] = "reviewer";
-      const connection = new McpConnection(store);
-      connection.callTool("review_start", {});
-      return { connection };
+      const connection = new McpConnection((call) => dispatch(store, { ...call, actor: REVIEWER, entry: "mcp", at: AT, reviewSession: call.session ?? null }));
+      return { connection, started: connection.callTool("review_start", {}) };
     },
-    trigger: ({ store }, prepared) => {
-      const result = (prepared["connection"] as McpConnection).callTool("commit", request(store, ["R"], [validCreate()]));
+    trigger: async ({ store }, prepared) => {
+      await prepared["started"];
+      const result = await (prepared["connection"] as McpConnection).callTool("commit", request(store, ["R"], [validCreate()]));
       const errors = (result.errors ?? []) as Array<{ code: string; reason?: unknown; next?: unknown }>;
       return { codes: errors.map((item) => item.code), details: errors };
     },
@@ -245,7 +245,7 @@ const CASES: Readonly<Record<string, Case>> = {
   REVIEW_INCOMPLETE: {
     setup: ({ store }) => reviewBlock(store),
     trigger: ({ store }, prepared) => {
-      const result = finish(store, (prepared as { runId: string }).runId);
+      const result = finish(asAgent(store), (prepared as { runId: string }).runId);
       const errors = result.ok ? [] : [...result.errors];
       return { codes: errors.map((item) => item.code), details: errors };
     },
@@ -261,7 +261,7 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   NOT_SENTENCE_ALIGNED: {
     extra: [{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "detail", value: "第一句。第二句。" } }],
-    setup: ({ store }) => ({ runId: start(store, "全库", REVIEWER).run?.run_id ?? "" }),
+    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "" }),
     trigger: ({ store }, prepared) =>
       submitOutcome(store, String(prepared["runId"]), {
         tokens: [token(store, ["B"])],
@@ -270,22 +270,22 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   SUMMARY_MISMATCH: {
     extra: [{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "title", value: "跑了 20 次" } }],
-    setup: ({ store }) => ({ runId: start(store, "全库", REVIEWER).run?.run_id ?? "" }),
+    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "" }),
     trigger: ({ store }, prepared) => submitOutcome(store, String(prepared["runId"]), { tokens: [token(store, ["B"])], proposals: [proposal("B", "跑了 16 次", { summary: "改了次数" })] }),
   },
   REJECTED_BEFORE: {
     setup: ({ store }) => {
-      const runId = start(store, "全库", REVIEWER).run?.run_id ?? "";
-      const first = submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }, REVIEWER);
-      decide(store, first.proposals[0] ?? "", "拒绝", { comment: "别改" });
+      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const first = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
+      decide(asUser(store), first.proposals[0] ?? "", "拒绝", { comment: "别改" });
       return { runId };
     },
     trigger: ({ store }, prepared) => submitOutcome(store, String(prepared["runId"]), { tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }),
   },
   PENDING_OVERLAP: {
     setup: ({ store }) => {
-      const runId = start(store, "全库", REVIEWER).run?.run_id ?? "";
-      submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }, REVIEWER);
+      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       return { runId };
     },
     trigger: ({ store }, prepared) => submitOutcome(store, String(prepared["runId"]), { tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的别的标题")] }),
@@ -293,32 +293,32 @@ const CASES: Readonly<Record<string, Case>> = {
   // 只在网页上出现的 4 个码（用户在评审页操作时）
   REVIEW_STALE: {
     setup: ({ store }) => {
-      const runId = start(store, "全库", REVIEWER).run?.run_id ?? "";
-      const proposed = submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }, REVIEWER);
+      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const proposed = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       store.appendEvents([{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "detail", value: "B 被直接改了。" } }]);
       return { id: proposed.proposals[0] ?? "" };
     },
-    trigger: ({ store }, prepared) => outcomeOf(decide(store, String(prepared["id"]), "接受")),
+    trigger: ({ store }, prepared) => outcomeOf(decide(asUser(store), String(prepared["id"]), "接受")),
   },
   DEP_NOT_ACCEPTED: {
     setup: ({ store }) => {
-      const runId = start(store, "全库", REVIEWER).run?.run_id ?? "";
-      const first = submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }, REVIEWER);
-      const second = submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的别的标题", { overlap: { pending_id: first.proposals[0] ?? "", mode: "继续" } })] }, REVIEWER);
+      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const first = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
+      const second = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的别的标题", { overlap: { pending_id: first.proposals[0] ?? "", mode: "继续" } })] });
       return { id: second.proposals[0] ?? "" };
     },
-    trigger: ({ store }, prepared) => outcomeOf(decide(store, String(prepared["id"]), "接受")),
+    trigger: ({ store }, prepared) => outcomeOf(decide(asUser(store), String(prepared["id"]), "接受")),
   },
-  GROUP_NOT_CLEAN: { trigger: ({ store }) => outcomeOf(acceptGroup(store, "文字润色")) },
+  GROUP_NOT_CLEAN: { trigger: ({ store }) => outcomeOf(acceptGroup(asUser(store), "文字润色")) },
   UNDO_BLOCKED: {
     setup: ({ store }) => {
-      const runId = start(store, "全库", REVIEWER).run?.run_id ?? "";
-      const proposed = submit(store, { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] }, REVIEWER);
-      const accepted = decide(store, proposed.proposals[0] ?? "", "接受");
-      commit(store, { token: token(store, ["B"]), ops: [{ op: "create", parent: "B", title: "乙下面的新记录", purpose: "补一条", key_points: [{ text: "补的结论" }], detail: "补的详细内容。" }] }, { entry: "cli", actor: WRITER, at: AT });
+      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const proposed = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
+      const accepted = decide(asUser(store), proposed.proposals[0] ?? "", "接受");
+      commit(ctxOf(store, { entry: "cli", actor: WRITER, at: AT }), { token: token(store, ["B"]), ops: [{ op: "create", parent: "B", title: "乙下面的新记录", purpose: "补一条", key_points: [{ text: "补的结论" }], detail: "补的详细内容。" }] });
       return { id: accepted.decision_id ?? "" };
     },
-    trigger: ({ store }, prepared) => outcomeOf(undo(store, String(prepared["id"]))),
+    trigger: ({ store }, prepared) => outcomeOf(undo(asUser(store), String(prepared["id"]))),
   },
 };
 
@@ -334,11 +334,11 @@ describe("J7 每个错误码恰好由它自己的那条规则触发", () => {
   });
 
   for (const [code, spec] of Object.entries(CASES)) {
-    test(code, () => {
-      withStore(spec.extra ?? [], (env) => {
+    test(code, async () => {
+      await withStore(spec.extra ?? [], async (env) => {
         const prepared = spec.setup?.(env) ?? {};
         const before = snapshot(env.store);
-        const outcome = spec.trigger(env, prepared);
+        const outcome = await spec.trigger(env, prepared);
         expect({ code, codes: [...new Set(outcome.codes)] }).toEqual({ code, codes: [code] });
         if (spec.okWithWarning !== true) expect(snapshot(env.store)).toBe(before);
         for (const detail of outcome.details) {

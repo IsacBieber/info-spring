@@ -3,8 +3,8 @@
  * 与定义算出来的一致；移动成环被拒。
  */
 import { describe, expect, test } from "bun:test";
-import type { Store } from "../../src/store/store";
-import { orphanRecords, readingPath } from "../../src/domain/derived/reading";
+import type { Library as Store } from "../../src/engine/library";
+import { orphans, readingPath } from "../../src/ops/read";
 import { baseScenario } from "../fixtures/scenario";
 import { openTempStore } from "./helpers";
 
@@ -80,8 +80,8 @@ describe("T-24 移动", () => {
       ]);
       expect(actualRoots(store)).toEqual(expectedRoots(store));
       expect([...actualRoots(store).values()].every((root) => root === "r1")).toBe(true);
-      expect(readingPath(store.db, "r1").map((entry) => entry.record_id)).toEqual(["r1", "r2", "r3"]);
-      expect(orphanRecords(store.db)).toEqual([]);
+      expect(readingPath(store.state, "r1").map((entry) => entry.id)).toEqual(["r1", "r2", "r3"]);
+      expect(orphans(store.state)).toEqual([]);
 
       // 把 r2 整棵子树移成没有父节点：没有根现状，不算根，整棵变游离
       store.appendEvents([
@@ -97,8 +97,8 @@ describe("T-24 移动", () => {
       expect(roots.get("r2")).toBeNull();
       expect(roots.get("r3")).toBeNull();
       expect(expectedRoots(store)).toEqual(roots);
-      expect(readingPath(store.db, "r1").map((entry) => entry.record_id)).toEqual(["r1"]);
-      expect(orphanRecords(store.db)).toEqual(["r2", "r3"]);
+      expect(readingPath(store.state, "r1").map((entry) => entry.id)).toEqual(["r1"]);
+      expect(orphans(store.state)).toEqual(["r2", "r3"]);
     } finally {
       cleanup();
     }

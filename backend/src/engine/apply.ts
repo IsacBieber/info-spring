@@ -8,7 +8,7 @@
 import type { EventOf, TypedEvent } from "../../../shared/schema/event-schemas";
 import type { StoredEvent } from "../../../shared/schema/events";
 import { findQuote } from "../../../shared/text";
-import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "../domain/matrix";
+import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "./matrix";
 import { updateEvidence } from "./evidence";
 import { indexedForm, reindex, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
 
@@ -326,6 +326,9 @@ export function apply(state: LibraryState, event: TypedEvent): void {
     }
     case "record_moved": {
       const record = must(state, event.payload.record_id);
+      for (let cursor = event.payload.new_parent_id; cursor !== null; cursor = state.records.get(cursor)?.parent ?? null) {
+        if (cursor === record.id) throw new Error(`移动成环：${record.id} 移到自己的后代 ${event.payload.new_parent_id ?? ""} 下`);
+      }
       const oldParent = record.parent;
       if (oldParent !== null) state.children.delete(oldParent, record.id);
       record.parent = event.payload.new_parent_id;

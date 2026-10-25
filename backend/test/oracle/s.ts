@@ -2,7 +2,7 @@
  * 参考实现（测试方案 4.1 / J4）的 S1–S6 部分：按定义直接从事件列表算状态类。
  *
  * 规矩同 oracle/p.ts：不引用 backend/src 的任何东西。变化矩阵的“查”格在这里
- * 按《信息分类与变化矩阵》3.3 自己列一遍（不 import src/domain/matrix）。
+ * 按《信息分类与变化矩阵》3.3 自己列一遍（不 import src/engine/matrix）。
  */
 import type { StoredEvent } from "../../../shared/schema/events";
 import type { OracleRow, OracleTables, OracleSource } from "./p";

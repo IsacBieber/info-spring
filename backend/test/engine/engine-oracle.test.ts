@@ -10,7 +10,7 @@ import { digestState } from "../../src/engine/digest";
 import { createState, type LibraryState } from "../../src/engine/state";
 import { renderViews } from "../../src/engine/views";
 import { asStoredEvents } from "../fixtures/scenario";
-import { generate } from "../gen/generator";
+import { emptyCoverage, generate, uncovered } from "../gen/generator";
 import { computeOracle, type OracleSource } from "../oracle/p";
 import { computeStateOracle } from "../oracle/s";
 
@@ -49,9 +49,11 @@ function replay(events: ReturnType<typeof typed>): LibraryState {
 }
 
 describe("内存引擎 = 参考实现", () => {
-  test(`${SEEDS} 个种子 × ${EVENTS} 条：每条之后全部视图一致；增量与重放摘要一致`, () => {
+  test(`${SEEDS} 个种子 × ${EVENTS} 条：每条之后全部视图一致；增量与重放摘要一致；变化矩阵 66 格全覆盖`, () => {
+    const coverage = emptyCoverage();
     for (let seed = 1; seed <= SEEDS; seed += 1) {
       const generated = generate(seed, EVENTS);
+      for (const [cell, count] of generated.coverage) coverage.set(cell, (coverage.get(cell) ?? 0) + count);
       const stored = asStoredEvents(generated.events);
       const events = typed(generated.events);
       const sources = sourcesOf(generated.events);
@@ -69,5 +71,6 @@ describe("内存引擎 = 参考实现", () => {
       });
       expect(digestState(state)).toEqual(digestState(replay(events)));
     }
+    expect(uncovered(coverage)).toEqual([]);
   }, 1_800_000);
 });

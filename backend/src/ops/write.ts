@@ -34,7 +34,8 @@ export function commit(ctx: OpContext, raw: unknown): CommitResult {
   const fullFingerprint = requestFingerprint({ sources: request.sources, ops: request.ops, answers: request.answers });
   const requestId = request.request_id ?? `req_${opsFingerprint.slice(0, 16)}`;
 
-  const cached = library.ledger.findResponse(requestId);
+  // 复核会话里不给重放旧回执：B12 要先说“这里不能直接写”
+  const cached = ctx.reviewSession ? null : library.ledger.findResponse(requestId);
   if (cached !== null) {
     if (cached.fingerprint === fullFingerprint) return JSON.parse(cached.result) as CommitResult;
     return reject([errorDetail("IDEMPOTENCY_CONFLICT", "request_id")]);

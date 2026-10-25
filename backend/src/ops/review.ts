@@ -55,7 +55,7 @@ export interface RunView {
   readonly resumed: boolean;
 }
 
-export type StartResult = { readonly ok: true; readonly run: RunView; readonly entry?: { roots: string[]; orphans: string[] } } | { readonly ok: false; readonly errors: ErrorDetail[] };
+export type StartResult = { readonly ok: true; readonly run: RunView; readonly entry?: { roots: string[]; orphans: string[] } } | { readonly ok: false; readonly run?: undefined; readonly errors: ErrorDetail[] };
 
 /** review start：有未结束的就接着它（F4），否则新开一次。 */
 export function start(ctx: OpContext, scope: readonly string[] | "全库" = "全库"): StartResult {

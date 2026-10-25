@@ -2,10 +2,10 @@
  * M4 冒烟 + T-32/T-33/T-35（后续补 T-30/T-31/T-34）。
  */
 import { describe, expect, test } from "bun:test";
-import { Store } from "../../src/store/store";
-import { commit } from "../../src/write/commit";
+import { Library as Store } from "../../src/engine/library";
+import { commit } from "../../src/ops/write";
 import { baseScenario, SOURCE_TEXT } from "../fixtures/scenario";
-import { openTempStore } from "../store/helpers";
+import { ctxOf, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T07:00:00+08:00";
 
@@ -57,7 +57,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         AT,
       );
       const before = store.eventCount();
-      const result = commit(store, validCreateRequest(token), { entry: "cli", actor: "agent:test", at: AT });
+      const result = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), validCreateRequest(token));
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(JSON.stringify(result));
       expect(result.created["$r9"]).toBeDefined();
@@ -76,10 +76,10 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         AT,
       );
       const request: Record<string, unknown> = { ...validCreateRequest(token), request_id: "req_same" };
-      const first = commit(store, request, { entry: "cli", actor: "agent:test", at: AT });
+      const first = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), request);
       expect(first.ok).toBe(true);
       const eventsAfterFirst = store.eventCount();
-      const second = commit(store, request, { entry: "cli", actor: "agent:test", at: AT });
+      const second = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), request);
       expect(second).toEqual(first);
       expect(store.eventCount()).toBe(eventsAfterFirst);
 
@@ -87,7 +87,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         ...request,
         ops: [{ ...(request["ops"] as Array<Record<string, unknown>>)[0], title: "改过的标题" }],
       };
-      const conflict = commit(store, changedRequests, { entry: "cli", actor: "agent:test", at: AT });
+      const conflict = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), changedRequests);
       expect(conflict.ok).toBe(false);
       if (conflict.ok) return;
       expect(conflict.errors.map((item) => item.code)).toContain("IDEMPOTENCY_CONFLICT");
@@ -102,17 +102,13 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
       store.appendEvents(baseScenario());
       // 令牌只读了 r2 的旧版本 0；请求要改 r2（B5）和没读过的 r3（B4）
       const token = store.issueToken([{ record_id: "r2", semantic_version: 0 }], AT);
-      const result = commit(
-        store,
-        {
+      const result = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), {
           token,
           ops: [
             { op: "revise", target: "r2", aspect: "title", value: "改标题" },
             { op: "revise", target: "r3", aspect: "title", value: "也改标题" },
           ],
-        },
-        { entry: "cli", actor: "agent:test", at: AT },
-      );
+        });
       expect(result.ok).toBe(false);
       if (result.ok) return;
       const codes = result.errors.map((item) => item.code);
@@ -147,7 +143,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
           },
         ],
       };
-      const first = commit(store, rootRequest, { entry: "cli", actor: "agent:test", at: AT });
+      const first = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), rootRequest);
       expect(first.ok).toBe(false);
       if (first.ok) return;
       const question = first.questions.find((item) => item.code === "ASK_TREE_CHANGE");
@@ -160,12 +156,10 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         ops: [rootRequest.ops[0]],
         answers: { [question.id]: "对，开新树" },
       };
-      const second = commit(store, answered, { entry: "cli", actor: "agent:test", at: AT });
+      const second = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), answered);
       // 可能因为 C8（同引文重叠）再报 SIMILAR_EXISTS——先接受它，补 dup_notes 再来
       if (!second.ok && second.errors.some((item) => item.code === "SIMILAR_EXISTS")) {
-        const third = commit(
-          store,
-          {
+        const third = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), {
             ...answered,
             ops: [
               {
@@ -174,9 +168,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
               },
             ],
             answers: {},
-          },
-          { entry: "cli", actor: "agent:test", at: AT },
-        );
+          });
         expect(third.ok).toBe(true);
         return;
       }
@@ -194,7 +186,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         ],
         answers: { [question.id]: "对，开新树" },
       };
-      const mismatched = commit(store, changedRequest, { entry: "cli", actor: "agent:test", at: AT });
+      const mismatched = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), changedRequest);
       expect(mismatched.ok).toBe(false);
       if (mismatched.ok) return;
       expect(mismatched.errors.map((item) => item.code)).toContain("QUESTION_MISMATCH");

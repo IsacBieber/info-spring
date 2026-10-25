@@ -3,12 +3,13 @@
  * M5–M7 才有的码（评审队列/复核/回滚）在这里明确跳过。
  */
 import { describe, expect, test } from "bun:test";
-import { Store } from "../../src/store/store";
-import { commit } from "../../src/write/commit";
-import { resolveRequest } from "../../src/write/resolve";
-import { runChecks } from "../../src/write/checks";
+import { Library as Store } from "../../src/engine/library";
+import { commit } from "../../src/ops/write";
+import { resolveRequest } from "../../src/rules/plan";
+import { CheckContext } from "../../src/rules/context";
+import { runRules } from "../../src/rules/registry";
 import { baseScenario, SOURCE_TEXT } from "../fixtures/scenario";
-import { openTempStore } from "../store/helpers";
+import { ctxOf, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T08:00:00+08:00";
 const SOURCE_NEW = "新的会议记录。苹果香蕉都好吃。";
@@ -49,7 +50,7 @@ function firstOp(request: Record<string, unknown>): Record<string, unknown> {
 }
 
 function run(store: Store, request: Record<string, unknown>) {
-  return commit(store, request, { entry: "cli", actor: "agent:test", at: AT });
+  return commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), request);
 }
 
 function expectOneError(store: Store, request: Record<string, unknown>, code: string): void {
@@ -328,21 +329,19 @@ describe("T-34 读集", () => {
         allocateRecordId: () => store.nextRecordId(),
         allocateRelationId: () => store.nextRelationId(),
       });
-      const result = runChecks({
-        request: resolved,
-        store,
+      const checks = new CheckContext(store.state, store.ledger, resolved, {
         tokenReads: new Map([["r1", store.semanticVersion("r1") ?? 0]]),
+        actor: "agent:test",
         fingerprint: "fp",
         answers: {},
-        at: AT,
       });
+      const result = runRules(checks);
       expect(result.errors).toEqual([]);
-      const readset = (result.readset ?? { toJSON: () => ({ records: [], negatives: [] }) }).toJSON();
-      const readIds = new Set(readset.records.map((entry) => entry.record_id));
-      expect(readIds.has("r1")).toBe(true); // 父节点
-      for (const entry of readset.records) {
-        expect(entry.semantic_version).toBe(store.semanticVersion(entry.record_id) ?? -1);
+      expect(checks.reads.has("r1")).toBe(true); // 父节点
+      for (const [recordId, version] of checks.reads) {
+        expect(version).toBe(store.semanticVersion(recordId) ?? -1);
       }
+      const readset = { negatives: [...checks.negatives] };
       expect(readset.negatives.some((entry) => entry.startsWith("title:"))).toBe(true);
     } finally {
       cleanup();

@@ -5,7 +5,7 @@
  * 在 M2 就能跑起来的最小工具，不追求覆盖变化矩阵。
  */
 import type { NewEvent, StoredEvent } from "../../../shared/schema/events";
-import type { StoredSource } from "../../src/store/store";
+import type { StoredSource } from "../../src/persist/ledger";
 
 export const SOURCE_TEXT = "苹果香蕉都好吃。今天天气不错。苹果也可以做成派。";
 

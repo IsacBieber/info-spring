@@ -1,19 +1,12 @@
 /** M8 笔记：块转纯文字、保存冲突（I4）、回收站与恢复、笔记进搜索（T-45）。 */
 import { describe, expect, test } from "bun:test";
-import {
-  blocksToPlainText,
-  createFolder,
-  createNote,
-  restoreNote,
-  saveNote,
-  trashNote,
-} from "../../src/notes/notes";
-import { note, search } from "../../src/read/ops";
-import { openTempStore } from "../store/helpers";
+import { blocksToPlainText, createFolder, createNote, saveNote, trashNote } from "../../src/ops/notes";
+import { note, search } from "../../src/ops/read";
+import { asAgent, asUser, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T12:00:00+08:00";
 
-function blocks(): unknown {
+function blocks(): unknown[] {
   return [
     { type: "heading", props: { level: 2 }, content: [{ type: "text", text: "笔记标题" }] },
     { type: "bulletListItem", content: [{ type: "text", text: "第一点" }] },
@@ -44,33 +37,31 @@ describe("M8 笔记与文件夹（T-45）", () => {
   test("创建/保存/冲突/回收站与恢复/搜索", () => {
     const { store, cleanup } = openTempStore();
     try {
-      const folderId = createFolder(store, { name: "工作", parentId: null, actor: "agent:test" });
-      const created = createNote(store, { folderId, title: "会议记录", actor: "agent:test" });
-      expect(created.ok).toBe(true);
-      const noteId = created.note_id ?? "";
+      const user = asUser(store, AT);
+      const folder = createFolder(user, { name: "工作", parentId: null });
+      if (!folder.ok) throw new Error("文件夹没建成");
+      const created = createNote(user, { folderId: folder.id, title: "会议记录" });
+      if (!created.ok) throw new Error("笔记没建成");
+      const noteId = created.id;
 
-      const first = saveNote(store, { noteId, baseRev: 0, blocks: blocks(), actor: "agent:test" });
-      expect(first.ok).toBe(true);
-      const conflict = saveNote(store, { noteId, baseRev: 0, blocks: blocks(), actor: "user" });
-      expect(conflict.ok).toBe(false);
-      expect(conflict.error?.code).toBe("STALE_READ");
-      const second = saveNote(store, { noteId, baseRev: 1, blocks: [...(blocks() as unknown[]), { type: "paragraph", content: [{ type: "text", text: "追加的一段" }] }], actor: "agent:test" });
-      expect(second.ok).toBe(true);
+      expect(saveNote(user, { noteId, baseRev: 0, blocks: blocks() }).ok).toBe(true);
+      const conflict = saveNote(user, { noteId, baseRev: 0, blocks: blocks() });
+      expect(conflict.ok ? null : conflict.error.code).toBe("STALE_READ");
+      expect(saveNote(user, { noteId, baseRev: 1, blocks: [...blocks(), { type: "paragraph", content: [{ type: "text", text: "追加的一段" }] }] }).ok).toBe(true);
 
-      const listed = note(store, noteId);
+      const listed = note(asAgent(store), { id: noteId });
       expect(listed.notes[0]?.title).toBe("会议记录");
       expect(listed.notes[0]?.text).toContain("追加的一段");
 
-      expect(trashNote(store, noteId, "user").ok).toBe(true);
-      expect(note(store, noteId).notes[0]?.trashed).toBe(true);
-      expect(restoreNote(store, noteId, "user").ok).toBe(true);
-      expect(note(store, noteId).notes[0]?.trashed).toBe(false);
+      expect(trashNote(user, noteId, true).ok).toBe(true);
+      expect(note(asAgent(store), { id: noteId }).notes[0]?.trashed).toBe(true);
+      expect(trashNote(user, noteId, false).ok).toBe(true);
+      expect(note(asAgent(store), { id: noteId }).notes[0]?.trashed).toBe(false);
 
-      const hits = search(store, "追加的一段", AT);
+      const hits = search(asAgent(store, "agent:test", AT), { query: "追加的一段" });
       expect(hits.hits.some((hit) => hit.kind === "note" && hit.id === noteId)).toBe(true);
 
-      const report = store.verifyFullReplay();
-      expect(report.ok).toBe(true);
+      expect(store.verify().ok).toBe(true);
     } finally {
       cleanup();
     }

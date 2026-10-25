@@ -8,7 +8,7 @@
  * - /api/events：写入后推送新事件（SSE），带 since 的只给之后的。
  * Bun 是单线程、操作是同步的：调用天然一个接一个执行，不会交错。
  */
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Library } from "../engine/library";
 import type { Entry } from "../ops/context";
@@ -24,6 +24,7 @@ export function lockPath(home: string): string {
   return join(home, "service.lock");
 }
 
+/** 进程还在不在（Windows 上要几秒，只在起服务时用）。 */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -33,18 +34,13 @@ function alive(pid: number): boolean {
   }
 }
 
-/** 读现有服务的锁；进程已经不在了就清掉（下次调用重新拉起）。 */
+/** 读服务的锁（只读文件；服务还在不在由调用方判断：入口用健康检查，起服务时看进程）。 */
 export function readServiceLock(home: string): ServiceInfo | null {
-  const file = lockPath(home);
-  if (!existsSync(file)) return null;
   try {
-    const info = JSON.parse(readFileSync(file, "utf8")) as ServiceInfo;
-    if (alive(info.pid)) return info;
+    return JSON.parse(readFileSync(lockPath(home), "utf8")) as ServiceInfo;
   } catch {
-    // 锁文件坏了，当作没有
+    return null; // 没有，或坏了
   }
-  rmSync(file, { force: true });
-  return null;
 }
 
 interface SseClient {
@@ -74,7 +70,8 @@ const WEB_READS: Readonly<Record<string, (url: URL) => { op: string; input: Reco
 };
 
 export function startService(library: Library, home: string, options: ServiceOptions = {}): RunningService {
-  if (readServiceLock(home) !== null) throw new Error("这个库已经有服务在运行");
+  const existing = readServiceLock(home);
+  if (existing !== null && (existing.pid === process.pid || alive(existing.pid))) throw new Error("这个库已经有服务在运行");
   const token = crypto.randomUUID();
   const clock = options.clock ?? (() => new Date().toISOString());
   const clients = new Set<SseClient>();

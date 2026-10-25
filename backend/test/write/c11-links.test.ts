@@ -5,9 +5,9 @@
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
 import type { CommitRequest } from "../../../shared/schema/requests";
-import { commit } from "../../src/write/commit";
-import type { Store } from "../../src/store/store";
-import { openTempStore } from "../store/helpers";
+import { commit } from "../../src/ops/write";
+import type { Library as Store } from "../../src/engine/library";
+import { ctxOf, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T17:00:00+08:00";
 
@@ -64,7 +64,7 @@ describe("C11 链接按完整 [[记录编号]] 匹配", () => {
   test("只写 [[r123]] 不算链接到 r12：报 TOPIC_MISSING_CHILD，缺 r12", () => {
     const { store, cleanup } = setup();
     try {
-      const result = commit(store, topicRequest(store, "这一组讲同一件事：[[r123]]。"), { entry: "cli", actor: "agent:test", at: AT });
+      const result = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), topicRequest(store, "这一组讲同一件事：[[r123]]。"));
       expect(result.ok).toBe(false);
       if (result.ok) return;
       const error = result.errors.find((item) => item.code === "TOPIC_MISSING_CHILD");
@@ -78,7 +78,7 @@ describe("C11 链接按完整 [[记录编号]] 匹配", () => {
   test("只写 [[r12]] 不算链接到 r123：缺 r123", () => {
     const { store, cleanup } = setup();
     try {
-      const result = commit(store, topicRequest(store, "这一组讲同一件事：[[r12]]。"), { entry: "cli", actor: "agent:test", at: AT });
+      const result = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), topicRequest(store, "这一组讲同一件事：[[r12]]。"));
       expect(result.ok).toBe(false);
       if (result.ok) return;
       const error = result.errors.find((item) => item.code === "TOPIC_MISSING_CHILD");
@@ -91,7 +91,7 @@ describe("C11 链接按完整 [[记录编号]] 匹配", () => {
   test("两条都用完整链接时通过", () => {
     const { store, cleanup } = setup();
     try {
-      const result = commit(store, topicRequest(store, "这一组讲同一件事：[[r12]]、[[r123]]。"), { entry: "cli", actor: "agent:test", at: AT });
+      const result = commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), topicRequest(store, "这一组讲同一件事：[[r12]]、[[r123]]。"));
       expect(result.ok).toBe(true);
     } finally {
       cleanup();

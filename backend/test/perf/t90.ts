@@ -10,12 +10,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NewEvent } from "../../../shared/schema/events";
-import { prepare, read, trees } from "../../src/read/ops";
-import { queue } from "../../src/review/queue";
-import { next, start, submit } from "../../src/review/run";
-import { Store } from "../../src/store/store";
-import { commit } from "../../src/write/commit";
+import { prepare, read, trees } from "../../src/ops/read";
+import { queue } from "../../src/ops/queue";
+import { next, start, submit } from "../../src/ops/review";
+import { Library as Store } from "../../src/engine/library";
+import { commit } from "../../src/ops/write";
 import { makeRandom } from "../fixtures/scenario";
+import { asAgent, asUser, ctxOf } from "../store/helpers";
 
 const RECORDS = Number(process.argv[2] ?? 10_000);
 const RELATIONS = Number(process.argv[3] ?? 50_000);
@@ -107,32 +108,32 @@ function main(): void {
     console.log(`造库用了 ${((performance.now() - buildStarted) / 1000).toFixed(1)} s\n`);
 
     const store = time("服务启动（打开库 + 分段校验）", () => Store.open(path), results);
-    time("read（1 条）", () => read(store, ["r1234"], AT, false), results, 20);
-    time("trees", () => trees(store, AT), results, 20);
-    time("prepare（含候选位置）", () => prepare(store, { title: "记录苹果实验", purpose: "实验预热收敛", key_points: ["冷启动没有测"] }, AT), results, 10);
+    time("read（1 条）", () => read(asAgent(store, "agent:test", AT), { ids: ["r1234"], include_sources: false }), results, 20);
+    time("trees", () => trees(asAgent(store, "agent:test", AT)), results, 20);
+    time("prepare（含候选位置）", () => prepare(asAgent(store, "agent:test", AT), { title: "记录苹果实验", purpose: "实验预热收敛", key_points: ["冷启动没有测"] }), results, 10);
     time(
       "commit（10 个操作）",
       () => {
         const ids = Array.from({ length: 10 }, (_, index) => `r${100 + index}`);
         const token = store.issueToken(ids.map((id) => ({ record_id: id, semantic_version: store.semanticVersion(id) ?? 0 })), AT);
-        const result = commit(store, { token, ops: ids.map((id) => ({ op: "revise", target: id, aspect: "detail", value: `${text(60)}。${text(60)}。` })) }, { entry: "cli", actor: "agent:writer", at: AT });
+        const result = commit(ctxOf(store, { entry: "cli", actor: "agent:writer", at: AT }), { token, ops: ids.map((id) => ({ op: "revise", target: id, aspect: "detail", value: `${text(60)}。${text(60)}。` })) });
         if (!result.ok) throw new Error(JSON.stringify(result.errors.slice(0, 2)));
       },
       results,
       5,
     );
-    const run = start(store, "全库", "agent:reviewer");
+    const run = start(asAgent(store, "agent:reviewer"), "全库");
     const runId = run.run?.run_id ?? "";
-    time("review_next（一块）", () => next(store, runId, 20_000), results, 5);
+    time("review_next（一块）", () => next(asAgent(store), runId, 20_000), results, 5);
     // 评审队列：1000 处改动
     for (let index = 0; index < 10; index += 1) {
       const ids = Array.from({ length: 100 }, (_, offset) => `r${2000 + index * 100 + offset}`);
       const token = store.issueToken(ids.map((id) => ({ record_id: id, semantic_version: store.semanticVersion(id) ?? 0 })), AT);
-      const result = submit(store, { run_id: runId, tokens: [token], proposals: ids.map((id) => ({ op: { op: "move", target: id, parent: "r0" }, summary: `把 ${id} 挪到 r0 下`, reason: "归类", cites: [{ source: "s1", quote: "第1句" }] })) }, "agent:reviewer");
+      const result = submit(asAgent(store, "agent:reviewer"), { run_id: runId, tokens: [token], proposals: ids.map((id) => ({ op: { op: "move", target: id, parent: "r0" }, summary: `把 ${id} 挪到 r0 下`, reason: "归类", cites: [{ source: "s1", quote: "第1句" }] })) });
       if (!result.ok) throw new Error(JSON.stringify(result.errors.slice(0, 2)));
     }
-    time("评审队列（1000 条改动）", () => queue(store), results);
-    time("从头全量重放", () => store.verifyFullReplay(), results);
+    time("评审队列（1000 条改动）", () => queue(asUser(store)), results);
+    time("从头全量重放", () => store.verify(), results);
     store.close();
   } catch (caught) {
     console.error("出错：", caught);

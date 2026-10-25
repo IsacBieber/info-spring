@@ -101,5 +101,7 @@ export async function main(argv: readonly string[]): Promise<number> {
 }
 
 if (import.meta.main) {
-  process.exitCode = await main(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
+  // mcp 会一直读 stdin，不在这里退；其余命令输出完就退（不等 HTTP 长连接自己断开）
+  if (process.argv[2] !== "mcp") process.exit(code);
 }

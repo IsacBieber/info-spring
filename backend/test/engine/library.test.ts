@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NewEvent } from "../../../shared/schema/events";
 import { Library } from "../../src/engine/library";
-import { Store } from "../../src/store/store";
 import { advancedScenario, baseScenario } from "../fixtures/scenario";
 import { generate } from "../gen/generator";
 
@@ -139,8 +138,12 @@ describe("v1 库升级", () => {
   test("旧版库（派生值存成表）打开后派生表被丢掉，状态从事件重算，与直接写进新库的一样", () => {
     const { path, cleanup } = tempDir();
     try {
-      const old = Store.open(path);
+      // 造一个旧版库：事件照常写，再补上旧版存派生值的表、把版本号改回 2
+      const old = Library.open(path);
       old.appendEvents([...baseScenario(), ...advancedScenario()]);
+      old.db.exec("CREATE TABLE d_p1_records (record_id TEXT PRIMARY KEY, title TEXT); INSERT INTO d_p1_records VALUES ('r1', '旧派生值')");
+      old.db.exec("CREATE TABLE d_hash (name TEXT PRIMARY KEY); DELETE FROM snapshots");
+      old.db.exec("UPDATE kv SET value = '2' WHERE key = 'schema_version'");
       old.close();
       const upgraded = Library.open(path);
       const tables = (upgraded.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);

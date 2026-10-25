@@ -3,6 +3,7 @@
  * 服务没在运行就把它拉起来（后台、和入口进程脱钩），等它就绪再转发。
  * 执行者由入口决定：从 SPRING_MODEL 读模型名，没配置就拒绝写入（服务那边判断）。
  */
+import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import type { Entry } from "../ops/context";
 import type { DispatchResult } from "./dispatch";
@@ -34,8 +35,9 @@ async function healthy(info: ServiceInfo): Promise<boolean> {
 export async function ensureService(home: string): Promise<ServiceInfo> {
   const existing = readServiceLock(home);
   if (existing !== null && (await healthy(existing))) return existing;
-  const child = Bun.spawn(serveCommand(), { env: { ...process.env, SPRING_HOME: home }, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-  child.unref();
+  // detached：入口进程退出后服务还在（Windows 上不脱钩会被一起结束）
+  const [command = process.execPath, ...args] = serveCommand();
+  spawn(command, args, { env: { ...process.env, SPRING_HOME: home }, stdio: "ignore", detached: true, windowsHide: true }).unref();
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const info = readServiceLock(home);

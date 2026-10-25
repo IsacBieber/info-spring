@@ -15,13 +15,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
-import { DERIVED_TABLES, type Store } from "../../src/store/store";
-import { commit } from "../../src/write/commit";
-import { decide } from "../../src/review/queue";
-import { start, submit } from "../../src/review/run";
+import type { Library as Store } from "../../src/engine/library";
+import { VIEW_METAS as DERIVED_TABLES } from "../../src/engine/views";
+import { commit } from "../../src/ops/write";
+import { decide } from "../../src/ops/queue";
+import { start, submit } from "../../src/ops/review";
 import { computeOracle } from "../oracle/p";
 import { computeStateOracle } from "../oracle/s";
-import { openTempStore } from "./helpers";
+import { asAgent, asUser, ctxOf, getRow, openTempStore } from "./helpers";
 
 const AT = "2026-10-26T06:00:00+08:00";
 const SOURCE = "苹果香蕉都好吃。今天天气不错。苹果也可以做成派。";
@@ -175,7 +176,7 @@ function rowsAbout(tables: Record<string, readonly Record<string, unknown>[]>, r
 }
 
 function markedSeq(store: Store, recordId: string): number {
-  return Number(store.getRow("d_s4_review_todo", "record_id = ?", [recordId])?.["last_checked_seq"] ?? 0);
+  return Number(getRow(store, "d_s4_review_todo", { record_id: recordId })?.["last_checked_seq"] ?? 0);
 }
 
 function matchesOracle(store: Store): boolean {
@@ -267,7 +268,7 @@ function token(store: Store, ids: readonly string[]): string {
 }
 
 function questionCodes(store: Store, ids: readonly string[], ops: unknown[]): string[] {
-  const result = commit(store, { token: token(store, ids), ops }, { entry: "cli", actor: "agent:writer", at: AT });
+  const result = commit(ctxOf(store, { entry: "cli", actor: "agent:writer", at: AT }), { token: token(store, ids), ops });
   if (result.ok) return [];
   return [...result.questions.map((question) => question.code), ...result.errors.map((item) => item.code)];
 }
@@ -350,12 +351,12 @@ describe("T-22 “问”“并”的格", () => {
   test("评审接受改动·自身：起始版本后被改过则并 ②（不能接受，需重新检查）", () => {
     const { store, cleanup } = commitWorld();
     try {
-      const run = start(store, "全库", "agent:reviewer");
+      const run = start(asAgent(store, "agent:reviewer"), "全库");
       const runId = run.run?.run_id ?? "";
-      const proposed = submit(store, { run_id: runId, tokens: [token(store, ["S"])], proposals: [{ op: { op: "revise", target: "S", aspect: "title", value: "S 的新标题" }, summary: "改 S 的标题", reason: "更准确", cites: [{ source: "s1", quote: "今天天气不错" }] }] }, "agent:reviewer");
+      const proposed = submit(asAgent(store, "agent:reviewer"), { run_id: runId, tokens: [token(store, ["S"])], proposals: [{ op: { op: "revise", target: "S", aspect: "title", value: "S 的新标题" }, summary: "改 S 的标题", reason: "更准确", cites: [{ source: "s1", quote: "今天天气不错" }] }] });
       expect(proposed.errors).toEqual([]);
       store.appendEvents([{ type: "content_revised", actor: "agent:writer", at: AT, payload: { record_id: "S", aspect: "detail", value: "S 被直接改了。" } }]);
-      expect(decide(store, proposed.proposals[0] ?? "", "接受").errors.map((item) => item.code)).toEqual(["REVIEW_STALE"]);
+      expect(decide(asUser(store), proposed.proposals[0] ?? "", "接受").errors.map((item) => item.code)).toEqual(["REVIEW_STALE"]);
     } finally {
       cleanup();
     }

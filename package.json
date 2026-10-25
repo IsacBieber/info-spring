@@ -8,7 +8,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build --compile backend/src/cli/spring.ts --outfile dist/spring",
+    "build": "bun build --compile backend/src/server/cli.ts --outfile dist/spring",
     "test:perf": "bun backend/test/perf/t90.ts"
   },
   "devDependencies": {

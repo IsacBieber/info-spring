@@ -3,10 +3,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
-import { prepare, path, read, search, trees } from "../../src/read/ops";
-import type { Store } from "../../src/store/store";
+import { prepare, path, read, search, trees } from "../../src/ops/read";
+import type { Library as Store } from "../../src/engine/library";
 import { baseScenario, makeRandom } from "../fixtures/scenario";
-import { openTempStore } from "../store/helpers";
+import { asAgent, getRow, openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T09:00:00+08:00";
 
@@ -20,7 +20,7 @@ describe("T-40 读操作", () => {
   test("trees：列出树与最近活动", () => {
     const { store, cleanup } = setup();
     try {
-      const result = trees(store, AT);
+      const result = trees(asAgent(store, "agent:test", AT));
       expect(result.trees.map((tree) => ({ id: tree.record_id, title: tree.title }))).toEqual([
         { id: "r1", title: "根记录" },
       ]);
@@ -35,10 +35,10 @@ describe("T-40 读操作", () => {
   test("path：按阅读路径分页", () => {
     const { store, cleanup } = setup();
     try {
-      const all = path(store, "r1", 0, 100_000, AT);
+      const all = path(asAgent(store, "agent:test", AT), { root: "r1", from: 0, max_chars: 100_000 });
       expect(all.entries.map((entry) => entry.record_id)).toEqual(["r1", "r2", "r3"]);
       expect(all.next_from).toBeNull();
-      const page = path(store, "r1", 0, 10, AT);
+      const page = path(asAgent(store, "agent:test", AT), { root: "r1", from: 0, max_chars: 10 });
       expect(page.entries.length).toBe(1);
       expect(page.next_from).toBe(1);
     } finally {
@@ -49,7 +49,7 @@ describe("T-40 读操作", () => {
   test("read：内容、可信状态、版本、路径、缺失编号", () => {
     const { store, cleanup } = setup();
     try {
-      const result = read(store, ["r1", "r2", "r9"], AT);
+      const result = read(asAgent(store, "agent:test", AT), { ids: ["r1", "r2", "r9"] });
       expect(result.missing).toEqual(["r9"]);
       expect(result.records.map((record) => record.record_id)).toEqual(["r1", "r2"]);
       const root = result.records[0];
@@ -68,7 +68,7 @@ describe("T-40 读操作", () => {
   test("search：二元组索引命中记录与原文", () => {
     const { store, cleanup } = setup();
     try {
-      const result = search(store, "苹果", AT);
+      const result = search(asAgent(store, "agent:test", AT), { query: "苹果" });
       expect(result.hits.some((hit) => hit.kind === "record" && hit.id === "r1")).toBe(true);
       expect(result.hits.some((hit) => hit.kind === "source")).toBe(true);
     } finally {
@@ -79,7 +79,7 @@ describe("T-40 读操作", () => {
   test("prepare：候选位置、重复标题、未解释缩写", () => {
     const { store, cleanup } = setup();
     try {
-      const result = prepare(store, { title: "子记录甲", purpose: "新目的", key_points: ["新结论"] }, AT);
+      const result = prepare(asAgent(store, "agent:test", AT), { title: "子记录甲", purpose: "新目的", key_points: ["新结论"] });
       expect(result.duplicates).toContain("r2");
       expect(result.candidates.length).toBeGreaterThan(0);
       expect(result.candidates.length).toBeLessThanOrEqual(5);
@@ -159,7 +159,7 @@ describe("T-41 候选位置（留一法，先记初值权重下的基线）", ()
       let hits = 0;
       let total = 0;
       for (const id of ids.slice(1)) {
-        const row = store.getRow("d_p1_records", "record_id = ?", [id]);
+        const row = getRow(store, "d_p1_records", { record_id: id });
         if (row === null) continue;
         const keyPoints: string[] = [];
         try {
@@ -174,7 +174,7 @@ describe("T-41 候选位置（留一法，先记初值权重下的基线）", ()
         } catch {
           // ignore
         }
-        const result = prepare(store, { title: String(row["title"] ?? ""), purpose: String(row["purpose"] ?? ""), key_points: keyPoints }, AT);
+        const result = prepare(asAgent(store, "agent:test", AT), { title: String(row["title"] ?? ""), purpose: String(row["purpose"] ?? ""), key_points: keyPoints });
         const trueParent = parentOf.get(id);
         total += 1;
         if (trueParent !== undefined && result.candidates.some((candidate) => candidate.record_id === trueParent)) hits += 1;

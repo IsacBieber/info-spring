@@ -49,7 +49,11 @@ export function dispatch(library: Library, call: Call): DispatchResult {
   if (handler === undefined && maintenanceOps[call.op] !== undefined && call.entry !== "mcp") handler = maintenanceOps[call.op];
   if (handler === undefined) return refuse(`没有这个操作：${call.op}`, "看工具列表，或调 guide");
   try {
-    return { ok: true, result: handler(ctx, call.input) };
+    const result = handler(ctx, call.input);
+    // 操作自己报的失败（规则不过、要问人……）提到外层：ok 就是“这次操作成了”；结果原样带着（里面有问题、可选项）
+    const failed = result as { ok?: unknown; errors?: DispatchResult["errors"] } | null;
+    if (failed?.ok === false) return { ok: false, errors: failed.errors ?? [], result };
+    return { ok: true, result };
   } catch (caught) {
     if (caught instanceof ZodError) {
       const issue = caught.issues[0];

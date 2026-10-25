@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
-import type { Store } from "../../src/store/store";
+import type { Library as Store } from "../../src/engine/library";
 import { computeStateOracle } from "../oracle/s";
 import { baseScenario, SOURCE_TEXT } from "../fixtures/scenario";
 import { openTempStore } from "./helpers";
