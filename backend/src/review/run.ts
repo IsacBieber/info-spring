@@ -113,17 +113,29 @@ function orphanIds(store: Store): string[] {
 /**
  * 要查的清单（F1）：从根可达的有效记录 + 游离记录，先序排列。
  * 被取代的记录不查，但要穿过它：它下面可能还挂着留在原处的有效记录。
+ * 一次读出父子关系和有效性，在内存里展开（一万条记录不逐条查库）。
  */
 export function checklist(store: Store, scope: readonly string[] | "全库" = "全库"): string[] {
-  const roots = (store.db.query("SELECT record_id FROM d_p1_records WHERE is_root = 1 AND parent_id IS NULL ORDER BY record_id").all() as Array<{ record_id: string }>).map((row) => row.record_id);
+  const records = store.db.query("SELECT r.record_id AS id, r.parent_id AS parent, r.is_root AS root, COALESCE(v.valid, 1) AS valid FROM d_p1_records r LEFT JOIN d_p6_valid v ON v.record_id = r.record_id").all() as Array<{ id: string; parent: string | null; root: number; valid: number }>;
+  const children = new Map<string, string[]>();
+  for (const row of store.db.query("SELECT child_id, parent_id FROM d_p4_children ORDER BY parent_id, added_seq, child_id").all() as Array<{ child_id: string; parent_id: string }>) {
+    children.set(row.parent_id, [...(children.get(row.parent_id) ?? []), row.child_id]);
+  }
+  const byId = new Map(records.map((row) => [row.id, row]));
+  const roots = records.filter((row) => row.root === 1 && row.parent === null).map((row) => row.id).sort();
   const rootIds = scope === "全库" ? roots : [...scope];
   const ordered: string[] = [];
   const seen = new Set<string>();
-  const visit = (recordId: string): void => {
-    if (seen.has(recordId)) return;
-    seen.add(recordId);
-    if (isValid(store, recordId)) ordered.push(recordId);
-    for (const child of childrenOf(store, recordId)) visit(child);
+  const visit = (start: string): void => {
+    const stack = [start];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      if ((byId.get(id)?.valid ?? 1) === 1) ordered.push(id);
+      const kids = children.get(id) ?? [];
+      for (let index = kids.length - 1; index >= 0; index -= 1) stack.push(kids[index] ?? "");
+    }
   };
   for (const rootId of rootIds) visit(rootId);
   if (scope === "全库") {
@@ -131,23 +143,25 @@ export function checklist(store: Store, scope: readonly string[] | "全库" = "�
       if (seen.has(orphan)) continue;
       // 游离记录从它所在的最高一级开始先序展开
       let top = orphan;
-      for (let parent = parentOf(store, top); parent !== null && !seen.has(parent); parent = parentOf(store, top)) top = parent;
+      for (let parent = byId.get(top)?.parent ?? null; parent !== null && !seen.has(parent); parent = byId.get(top)?.parent ?? null) top = parent;
       visit(top);
     }
   }
   return ordered;
 }
 
-/** 当前内容版本已经查过（S5，规则总表 E4）。 */
-function isChecked(store: Store, recordId: string): boolean {
-  return Number(store.getRow("d_s5_checked", "record_id = ?", [recordId])?.["checked"] ?? 0) === 1;
+/** 当前内容版本已经查过的记录（S5），一次读出。 */
+function checkedRecords(store: Store): Set<string> {
+  return new Set((store.db.query("SELECT record_id FROM d_s5_checked WHERE checked = 1").all() as Array<{ record_id: string }>).map((row) => row.record_id));
 }
+
 
 /** R12：本次复核清单里已查过的记录。 */
 export function checkedSet(store: Store, runId: string): Set<string> {
   const run = getRun(store, runId);
   if (run === null) return new Set();
-  return new Set(checklist(store, scopeOf(run)).filter((recordId) => isChecked(store, recordId)));
+  const checked = checkedRecords(store);
+  return new Set(checklist(store, scopeOf(run)).filter((recordId) => checked.has(recordId)));
 }
 
 export interface StartResult {
@@ -349,7 +363,8 @@ export function planBlock(
 export function next(store: Store, runId: string, budgetChars = 20_000): BlockResult | { ok: false; errors: ErrorDetail[] } {
   const run = getRun(store, runId);
   if (run === null || run.finished_seq !== null) return { ok: false, errors: [err("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
-  const order = checklist(store, scopeOf(run)).filter((recordId) => !isChecked(store, recordId));
+  const checked = checkedRecords(store);
+  const order = checklist(store, scopeOf(run)).filter((recordId) => !checked.has(recordId));
   const records = new Map<string, BlockRecord>();
   const recordOf = (recordId: string): BlockRecord | null => {
     if (!records.has(recordId)) {
@@ -567,7 +582,8 @@ export function status(store: Store, runId: string): StatusResult {
   const run = getRun(store, runId);
   if (run === null) return { run_id: runId, checked: 0, total: 0, remaining: [], finished: false };
   const list = checklist(store, scopeOf(run));
-  const remaining = list.filter((recordId) => !isChecked(store, recordId));
+  const checked = checkedRecords(store);
+  const remaining = list.filter((recordId) => !checked.has(recordId));
   return { run_id: runId, checked: list.length - remaining.length, total: list.length, remaining, finished: run.finished_seq !== null };
 }
 

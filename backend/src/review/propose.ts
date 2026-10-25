@@ -11,7 +11,7 @@ import { ERRORS } from "../../../shared/schema/errors";
 import { CommitRequestSchema, type ErrorDetail, type ProposalInput } from "../../../shared/schema/requests";
 import { findQuote } from "../../../shared/text";
 import type { Store } from "../store/store";
-import { runChecks, type CheckResult } from "../write/checks";
+import { askedQuestions, runChecks, type CheckResult } from "../write/checks";
 import { eventsFromPlans } from "../write/commit";
 import { resolveRequest, type PlannedOp, type ResolvedRequest } from "../write/resolve";
 import { checkAlignment, compareFidelity, missingInSummary, type FidelityResult, type SentenceGroup } from "./fidelity";
@@ -337,5 +337,6 @@ export function involvesUser(store: Store, event: InnerEvent, submitter: string,
   const op = plannedFromEvent(event, submitter, at);
   if (op === null) return false;
   if (event.type === "decision_marked" || event.type === "decision_unmarked") return true;
-  return recheck(store, [op], submitter.startsWith("agent:") ? submitter : "agent:unknown", at).questions.length > 0;
+  const actor = submitter.startsWith("agent:") ? submitter : "agent:unknown";
+  return askedQuestions(store, { actor, at, sourcePlans: [], ops: [op], createdByTemp: new Map() }).length > 0;
 }

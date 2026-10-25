@@ -919,3 +919,14 @@ export function runChecks(input: CheckInput): CheckResult {
     readset: state.readset,
   };
 }
+
+/**
+ * 只跑 D 组的“问人”判定（评审分组 G2 用：这处改动由 Agent 做，会不会被要求问你）。
+ * 不跑 B、C 组，便宜得多；不收回答，所以命中即返回。
+ */
+export function askedQuestions(store: Store, request: ResolvedRequest): string[] {
+  const state = loadState(store);
+  const universe = buildUniverse(state, request);
+  const input: CheckInput = { request, store, tokenReads: new Map(), fingerprint: "group", answers: {}, at: request.at };
+  return dGroup(input, state, universe).questions.map((question) => question.code);
+}
