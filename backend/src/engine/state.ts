@@ -1,0 +1,221 @@
+/**
+ * 内存里的当前状态（代码改进方案 3.3）。全部由事件算出；磁盘上只有事件。
+ *
+ * 一条记录的全部派生值（P1–P9、S1–S6）都在 RecordState 上；关系、原文、笔记各有一张 Map，
+ * 另建几个反向索引，让“X 的父、子、被支持者、矛盾方、引用者”都能直接取到（变化矩阵的六个方向）。
+ */
+import type { EventOf } from "../../../shared/schema/event-schemas";
+
+export interface Cite {
+  readonly source_id: string;
+  readonly quote: string;
+}
+
+export interface KeyPoint {
+  readonly kp_id: string;
+  readonly text: string;
+  readonly cite?: Cite;
+}
+
+export interface BasisRef {
+  readonly record_id: string;
+  readonly semantic_version: number;
+}
+
+export type RelationType = "支持" | "矛盾" | "引用" | "相关";
+export type Verdict = "一致" | "有误" | "不确定";
+
+export interface RecordState {
+  readonly id: string;
+  // P1 内容
+  title: string;
+  purpose: string;
+  keyPoints: KeyPoint[];
+  detail: string;
+  goal: string | null;
+  progress: string | null;
+  basis: BasisRef[] | null;
+  parent: string | null;
+  /** 加入当前父节点的事件序号（P4 的顺序）。 */
+  positionSeq: number;
+  // P2 版本
+  semantic: number;
+  position: number;
+  content: number;
+  /** P3 每一处最后的作者。 */
+  readonly authors: Map<string, string>;
+  // P6、P8
+  valid: boolean;
+  supersededBy: string | null;
+  marked: boolean;
+  // S1 未解决矛盾数
+  contradictions: number;
+  // S2 起点
+  contentAuthor: string;
+  judgedVersion: number | null;
+  verdict: Verdict | null;
+  judge: string | null;
+  // S3 依据
+  evidence: boolean;
+  evidenceParent: string | null;
+  // S4 待复核
+  lastChecked: number;
+  lastJudged: number;
+  // S5 当前版本已查
+  checked: boolean;
+  // S6 最近活动
+  lastSeq: number;
+}
+
+export interface Relation {
+  readonly id: string;
+  readonly type: RelationType;
+  /** 矛盾、相关没有方向，按编号排好（P7）；支持、引用保留方向。 */
+  readonly from: string;
+  readonly to: string;
+  readonly reason: string;
+  readonly cite: unknown;
+  readonly addedSeq: number;
+}
+
+export interface SourceState {
+  readonly id: string;
+  readonly kind: string;
+  readonly locator: string;
+  readonly text: string;
+  readonly previous: string | null;
+}
+
+export interface QuoteRange {
+  readonly source_id: string;
+  readonly start: number;
+  readonly end: number;
+  readonly record_id: string;
+  readonly kp_id: string;
+}
+
+export interface NoteState {
+  readonly id: string;
+  folder: string;
+  title: string;
+  blocks: unknown[];
+  rev: number;
+  trashed: boolean;
+}
+
+export interface FolderState {
+  readonly id: string;
+  name: string;
+  parent: string | null;
+}
+
+/** 多值索引：键 → 一组编号。 */
+export class Index {
+  private readonly map = new Map<string, Set<string>>();
+  add(key: string, value: string): void {
+    let set = this.map.get(key);
+    if (set === undefined) this.map.set(key, (set = new Set()));
+    set.add(value);
+  }
+  delete(key: string, value: string): void {
+    const set = this.map.get(key);
+    if (set === undefined) return;
+    set.delete(value);
+    if (set.size === 0) this.map.delete(key);
+  }
+  get(key: string): ReadonlySet<string> {
+    return this.map.get(key) ?? EMPTY;
+  }
+}
+
+const EMPTY: ReadonlySet<string> = new Set();
+
+export interface ReviewState {
+  readonly runs: Map<string, EventOf<"run_started">>;
+  /** 按提出顺序。 */
+  readonly proposals: Map<string, EventOf<"proposal_submitted">>;
+  /** 按决定顺序（含被撤回的）。 */
+  readonly decisions: EventOf<"review_decided">[];
+  readonly undone: Set<string>;
+}
+
+export interface LibraryState {
+  /** 已套用的最后一条事件序号。 */
+  seq: number;
+  readonly records: Map<string, RecordState>;
+  readonly relations: Map<string, Relation>;
+  readonly sources: Map<string, SourceState>;
+  // 反向索引（变化矩阵的方向）
+  readonly children: Index;
+  readonly supportOut: Index;
+  readonly supportIn: Index;
+  readonly contradictionsOf: Index;
+  /** 记录 → 以它为现状依据的根。 */
+  readonly basisOf: Index;
+  /** 原文 → 当前引着它的记录（不论有效与否）。 */
+  readonly citers: Index;
+  /** 依据树：父 → 子。 */
+  readonly evidenceChildren: Index;
+  /** P9：只含有效记录的引文区间，键是“记录:结论”。 */
+  readonly quoteRanges: Map<string, QuoteRange>;
+  readonly notes: Map<string, NoteState>;
+  readonly folders: Map<string, FolderState>;
+  readonly review: ReviewState;
+}
+
+export function createState(): LibraryState {
+  return {
+    seq: 0,
+    records: new Map(),
+    relations: new Map(),
+    sources: new Map(),
+    children: new Index(),
+    supportOut: new Index(),
+    supportIn: new Index(),
+    contradictionsOf: new Index(),
+    basisOf: new Index(),
+    citers: new Index(),
+    evidenceChildren: new Index(),
+    quoteRanges: new Map(),
+    notes: new Map(),
+    folders: new Map(),
+    review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set() },
+  };
+}
+
+/** 是不是根：没有父节点、且有根的现状。 */
+export function isRoot(record: RecordState): boolean {
+  return record.parent === null && (record.goal !== null || record.progress !== null);
+}
+
+/** P5：沿父指针走到顶；顶上是根就是它，否则是游离（null）。 */
+export function rootOf(state: LibraryState, recordId: string): string | null {
+  const seen = new Set<string>();
+  let cursor = state.records.get(recordId);
+  while (cursor !== undefined && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
+    if (cursor.parent === null) return isRoot(cursor) ? cursor.id : null;
+    cursor = state.records.get(cursor.parent);
+  }
+  return null;
+}
+
+/** S2：当前内容版本最近一次判断为“一致”，且判断者不是这一版的作者。 */
+export function isStart(record: RecordState): boolean {
+  return record.judgedVersion !== null && record.judgedVersion === record.content && record.verdict === "一致" && record.judge !== record.contentAuthor;
+}
+
+/** 依据能不能从它往外推：有效且没有未解决的矛盾。 */
+export function isUsable(record: RecordState | undefined): boolean {
+  return record !== undefined && record.valid && record.contradictions === 0;
+}
+
+/** 子记录，按加入父节点的先后（P4）。 */
+export function childrenOf(state: LibraryState, recordId: string): RecordState[] {
+  return [...state.children.get(recordId)]
+    .flatMap((id) => {
+      const record = state.records.get(id);
+      return record === undefined ? [] : [record];
+    })
+    .sort((left, right) => left.positionSeq - right.positionSeq || (left.id < right.id ? -1 : 1));
+}

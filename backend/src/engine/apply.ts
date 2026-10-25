@@ -1,0 +1,428 @@
+/**
+ * 套用一条事件（代码改进方案 3.4）：增量写入、启动恢复、全量重放、撤回后重算都调用它。
+ *
+ * 定义以事件与派生值第 3 节、规则总表第 E 组为准；与 test/oracle 的“按定义直接算”逐条一致（T-20）。
+ * 顺序固定：先改基础投影（内容、位置、版本、作者、关系、索引），再改状态类
+ * （矛盾数 → 起点相关的字段 → 待复核 → 依据 → 最近活动），因为后者依赖前者。
+ */
+import type { EventOf, TypedEvent } from "../../../shared/schema/event-schemas";
+import type { StoredEvent } from "../../../shared/schema/events";
+import { findQuote } from "../../../shared/text";
+import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "../domain/matrix";
+import { updateEvidence } from "./evidence";
+import { type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
+
+function must(state: LibraryState, recordId: string): RecordState {
+  const record = state.records.get(recordId);
+  if (record === undefined) throw new Error(`记录 ${recordId} 不存在`);
+  return record;
+}
+
+/** S6：事件“触及”记录，最近活动推到这条事件。 */
+function touch(state: LibraryState, recordId: string | null, seq: number): void {
+  if (recordId === null) return;
+  const record = state.records.get(recordId);
+  if (record !== undefined && record.lastSeq < seq) record.lastSeq = seq;
+}
+
+function citedSources(record: RecordState): Set<string> {
+  return new Set(record.keyPoints.flatMap((keyPoint) => (keyPoint.cite === undefined ? [] : [keyPoint.cite.source_id])));
+}
+
+/** 记录的结论或有效性变了：重建它的“引了哪些原文”索引和 P9 引文区间。 */
+function reindexCites(state: LibraryState, record: RecordState, before: ReadonlySet<string>): void {
+  const after = citedSources(record);
+  for (const source of before) if (!after.has(source)) state.citers.delete(source, record.id);
+  for (const source of after) state.citers.add(source, record.id);
+  for (const [key, range] of state.quoteRanges) if (range.record_id === record.id) state.quoteRanges.delete(key);
+  if (!record.valid) return; // 被取代的记录：区间移除
+  for (const keyPoint of record.keyPoints) {
+    if (keyPoint.cite === undefined) continue;
+    const text = state.sources.get(keyPoint.cite.source_id)?.text;
+    if (text === undefined) continue;
+    const found = findQuote(text, keyPoint.cite.quote);
+    if (found.kind !== "found") continue;
+    state.quoteRanges.set(`${record.id}:${keyPoint.kp_id}`, {
+      source_id: keyPoint.cite.source_id,
+      start: found.originalStart,
+      end: found.originalEnd,
+      record_id: record.id,
+      kp_id: keyPoint.kp_id,
+    });
+  }
+}
+
+function setBasis(state: LibraryState, record: RecordState, basis: RecordState["basis"]): void {
+  for (const ref of record.basis ?? []) state.basisOf.delete(ref.record_id, record.id);
+  record.basis = basis;
+  for (const ref of basis ?? []) state.basisOf.add(ref.record_id, record.id);
+}
+
+/** S1：有效记录的未解决矛盾数 = 两端都有效的矛盾关系条数。 */
+function recountContradictions(state: LibraryState, recordId: string): void {
+  const record = state.records.get(recordId);
+  if (record === undefined) return;
+  if (!record.valid) {
+    record.contradictions = 0;
+    return;
+  }
+  let count = 0;
+  for (const relationId of state.contradictionsOf.get(recordId)) {
+    const relation = state.relations.get(relationId);
+    if (relation === undefined) continue;
+    const other = relation.from === recordId ? relation.to : relation.from;
+    if (state.records.get(other)?.valid === true) count += 1;
+  }
+  record.contradictions = count;
+}
+
+function contradictionPartners(state: LibraryState, recordId: string): string[] {
+  return [...state.contradictionsOf.get(recordId)].flatMap((relationId) => {
+    const relation = state.relations.get(relationId);
+    if (relation === undefined) return [];
+    return [relation.from === recordId ? relation.to : relation.from];
+  });
+}
+
+function supportTargets(state: LibraryState, recordId: string): string[] {
+  return [...state.supportOut.get(recordId)].flatMap((relationId) => {
+    const to = state.relations.get(relationId)?.to;
+    return to === undefined ? [] : [to];
+  });
+}
+
+function nextKeyPointId(existing: readonly KeyPoint[]): string {
+  const used = new Set(existing.map((keyPoint) => keyPoint.kp_id));
+  let next = existing.length + 1;
+  while (used.has(`k${next}`)) next += 1;
+  return `k${next}`;
+}
+
+/** 修订内容（P1、P3 的一处）。 */
+function revise(record: RecordState, aspect: string, value: unknown, actor: string): void {
+  if (aspect === "title" || aspect === "purpose" || aspect === "detail") {
+    record[aspect] = typeof value === "string" ? value : "";
+    record.authors.set(aspect, actor);
+  } else if (aspect.startsWith("key:")) {
+    const kpId = aspect.slice("key:".length);
+    const index = record.keyPoints.findIndex((keyPoint) => keyPoint.kp_id === kpId);
+    const old = record.keyPoints[index];
+    if (old === undefined) throw new Error(`关键结论 ${kpId} 不存在`);
+    if (typeof value === "string") {
+      record.keyPoints[index] = { ...old, text: value };
+    } else if (value !== null && typeof value === "object") {
+      const patch = value as { text?: string; cite?: KeyPoint["cite"] };
+      const cite = patch.cite ?? old.cite;
+      record.keyPoints[index] = { kp_id: old.kp_id, text: patch.text ?? old.text, ...(cite === undefined ? {} : { cite }) };
+    }
+    record.authors.set(aspect, actor);
+  } else if (aspect === "key_add") {
+    const patch = (value ?? {}) as { kp_id?: string; text?: string; cite?: KeyPoint["cite"] };
+    const used = new Set(record.keyPoints.map((keyPoint) => keyPoint.kp_id));
+    const kpId = patch.kp_id === undefined || used.has(patch.kp_id) ? nextKeyPointId(record.keyPoints) : patch.kp_id;
+    record.keyPoints.push({ kp_id: kpId, text: patch.text ?? "", ...(patch.cite === undefined ? {} : { cite: patch.cite }) });
+    record.authors.set(`key:${kpId}`, actor);
+  } else if (aspect.startsWith("key_remove:")) {
+    const kpId = aspect.slice("key_remove:".length);
+    record.keyPoints = record.keyPoints.filter((keyPoint) => keyPoint.kp_id !== kpId);
+    record.authors.delete(`key:${kpId}`);
+  } else {
+    throw new Error(`不认识的修订位置 ${aspect}`);
+  }
+}
+
+function createRecord(state: LibraryState, event: EventOf<"record_created">): void {
+  const payload = event.payload;
+  if (state.records.has(payload.record_id)) throw new Error(`记录 ${payload.record_id} 已存在`);
+  const record: RecordState = {
+    id: payload.record_id,
+    title: payload.title,
+    purpose: payload.purpose,
+    keyPoints: payload.key_points.map((keyPoint) => ({ kp_id: keyPoint.kp_id, text: keyPoint.text, ...(keyPoint.cite === undefined ? {} : { cite: keyPoint.cite }) })),
+    detail: payload.detail,
+    goal: payload.root_state?.goal ?? null,
+    progress: payload.root_state?.progress ?? null,
+    basis: null,
+    parent: payload.parent_id,
+    positionSeq: event.seq,
+    semantic: 1,
+    position: 1,
+    content: 1,
+    authors: new Map(),
+    valid: true,
+    supersededBy: null,
+    marked: false,
+    contradictions: 0,
+    contentAuthor: event.actor,
+    judgedVersion: null,
+    verdict: null,
+    judge: null,
+    evidence: false,
+    evidenceParent: null,
+    lastChecked: 0,
+    lastJudged: 0,
+    checked: false,
+    lastSeq: event.seq,
+  };
+  for (const aspect of ["title", "purpose", "detail"]) record.authors.set(aspect, event.actor);
+  for (const keyPoint of record.keyPoints) record.authors.set(`key:${keyPoint.kp_id}`, event.actor);
+  if (payload.root_state !== undefined) {
+    record.authors.set("goal", event.actor);
+    record.authors.set("progress", event.actor);
+  }
+  state.records.set(record.id, record);
+  if (record.parent !== null) state.children.add(record.parent, record.id);
+  if (payload.root_state !== undefined) setBasis(state, record, payload.root_state.basis);
+  reindexCites(state, record, new Set());
+  touch(state, record.parent, event.seq);
+}
+
+function addRelation(state: LibraryState, event: EventOf<"relation_added">): void {
+  const payload = event.payload;
+  const undirected = payload.type === "矛盾" || payload.type === "相关";
+  const [from, to] = undirected && payload.from > payload.to ? [payload.to, payload.from] : [payload.from, payload.to];
+  const relation: Relation = { id: payload.relation_id, type: payload.type, from, to, reason: payload.reason, cite: payload.cite, addedSeq: event.seq };
+  state.relations.set(relation.id, relation);
+  if (relation.type === "支持") {
+    state.supportOut.add(from, relation.id);
+    state.supportIn.add(to, relation.id);
+  }
+  if (relation.type === "矛盾") {
+    state.contradictionsOf.add(from, relation.id);
+    state.contradictionsOf.add(to, relation.id);
+  }
+  for (const end of [from, to]) {
+    must(state, end).semantic += 1;
+    touch(state, end, event.seq);
+  }
+}
+
+function withdrawRelation(state: LibraryState, relation: Relation, seq: number): void {
+  state.relations.delete(relation.id);
+  state.supportOut.delete(relation.from, relation.id);
+  state.supportIn.delete(relation.to, relation.id);
+  state.contradictionsOf.delete(relation.from, relation.id);
+  state.contradictionsOf.delete(relation.to, relation.id);
+  for (const end of [relation.from, relation.to]) {
+    must(state, end).semantic += 1;
+    touch(state, end, seq);
+  }
+}
+
+/** 变化矩阵标“查”的格：对应方向上的有效记录标为待复核（规则总表 D8）。 */
+function markReviewTodo(state: LibraryState, event: TypedEvent, centers: readonly string[], withdrawn: Relation | null): void {
+  const raw = { type: event.type, payload: event.payload } as unknown as StoredEvent;
+  const row = matrixRowForEvent(raw);
+  if (row === null) return;
+  const targets = new Set<string>();
+  for (const direction of DIRECTIONS) {
+    if (!effectsForCell(row, direction, raw, withdrawn?.type ?? null).includes("查")) continue;
+    for (const id of directionRecords(state, event, direction, centers, withdrawn)) targets.add(id);
+  }
+  for (const id of targets) {
+    const record = state.records.get(id);
+    if (record?.valid === true) record.lastChecked = event.seq;
+  }
+}
+
+function directionRecords(state: LibraryState, event: TypedEvent, direction: Direction, centers: readonly string[], withdrawn: Relation | null): string[] {
+  switch (direction) {
+    case "被支持者":
+      if (withdrawn !== null) return withdrawn.type === "支持" ? [withdrawn.to] : [];
+      return centers.flatMap((id) => supportTargets(state, id));
+    case "矛盾方":
+      return centers.flatMap((id) => contradictionPartners(state, id));
+    case "引用者":
+      if (event.type === "source_captured") return event.payload.previous_source_id === null ? [] : [...state.citers.get(event.payload.previous_source_id)];
+      return centers.flatMap((id) => [...state.basisOf.get(id)]);
+    case "自身":
+      return [...centers];
+    case "父":
+      return centers.flatMap((id) => {
+        const parent = state.records.get(id)?.parent;
+        return parent === null || parent === undefined ? [] : [parent];
+      });
+    case "子":
+      return centers.flatMap((id) => [...state.children.get(id)]);
+  }
+}
+
+/** 套用一条事件。事件必须是合法的（检查在写入前做过）；不合法就抛错，调用方按“库坏了”处理。 */
+export function apply(state: LibraryState, event: TypedEvent): void {
+  const seq = event.seq;
+  let centers: string[] = [];
+  let withdrawn: Relation | null = null;
+  const recount = new Set<string>();
+  const evidenceChanged = new Set<string>();
+
+  switch (event.type) {
+    case "source_captured": {
+      const payload = event.payload;
+      const text = (payload as { text?: unknown }).text;
+      state.sources.set(payload.source_id, { id: payload.source_id, kind: payload.kind, locator: payload.locator, text: typeof text === "string" ? text : "", previous: payload.previous_source_id });
+      break;
+    }
+    case "record_created":
+      createRecord(state, event);
+      centers = [event.payload.record_id];
+      break;
+    case "content_revised": {
+      const record = must(state, event.payload.record_id);
+      const before = citedSources(record);
+      revise(record, event.payload.aspect, event.payload.value ?? null, event.actor);
+      record.semantic += 1;
+      record.content += 1;
+      record.contentAuthor = event.actor;
+      record.checked = event.via !== null; // E4：评审接受的复核改动算已查
+      record.lastSeq = seq;
+      reindexCites(state, record, before);
+      centers = [record.id];
+      evidenceChanged.add(record.id);
+      break;
+    }
+    case "record_moved": {
+      const record = must(state, event.payload.record_id);
+      const oldParent = record.parent;
+      if (oldParent !== null) state.children.delete(oldParent, record.id);
+      record.parent = event.payload.new_parent_id;
+      if (record.parent !== null) state.children.add(record.parent, record.id);
+      record.position += 1;
+      record.positionSeq = seq;
+      record.lastSeq = seq;
+      touch(state, oldParent, seq);
+      touch(state, record.parent, seq);
+      centers = [record.id];
+      break;
+    }
+    case "record_superseded": {
+      const old = must(state, event.payload.old_id);
+      const replacement = must(state, event.payload.new_id);
+      const before = citedSources(old);
+      old.valid = false;
+      old.supersededBy = replacement.id;
+      old.semantic += 1;
+      old.lastSeq = seq;
+      replacement.semantic += 1;
+      touch(state, replacement.id, seq);
+      for (const child of event.payload.children) touch(state, child.child_id, seq);
+      reindexCites(state, old, before);
+      centers = [old.id, replacement.id];
+      recount.add(old.id);
+      for (const partner of contradictionPartners(state, old.id)) recount.add(partner);
+      for (const id of [old.id, replacement.id]) evidenceChanged.add(id);
+      break;
+    }
+    case "relation_added":
+      addRelation(state, event);
+      centers = [event.payload.from, event.payload.to];
+      if (event.payload.type === "矛盾") for (const id of centers) recount.add(id);
+      for (const id of centers) evidenceChanged.add(id);
+      break;
+    case "relation_withdrawn": {
+      const relation = state.relations.get(event.payload.relation_id);
+      if (relation === undefined) throw new Error(`关系 ${event.payload.relation_id} 不存在`);
+      withdrawRelation(state, relation, seq);
+      withdrawn = relation;
+      centers = [relation.from, relation.to];
+      if (relation.type === "矛盾") for (const id of centers) recount.add(id);
+      for (const id of centers) evidenceChanged.add(id);
+      break;
+    }
+    case "decision_marked":
+    case "decision_unmarked": {
+      const record = must(state, event.payload.record_id);
+      record.marked = event.type === "decision_marked";
+      record.semantic += 1;
+      touch(state, record.id, seq);
+      centers = [record.id];
+      break;
+    }
+    case "root_state_updated": {
+      const record = must(state, event.payload.record_id);
+      record.goal = event.payload.goal;
+      record.progress = event.payload.progress;
+      setBasis(state, record, event.payload.basis);
+      record.authors.set("goal", event.actor);
+      record.authors.set("progress", event.actor);
+      record.semantic += 1;
+      record.content += 1;
+      record.contentAuthor = event.actor;
+      record.checked = event.via !== null;
+      record.lastSeq = seq;
+      centers = [record.id];
+      evidenceChanged.add(record.id);
+      break;
+    }
+    case "judgment_recorded": {
+      const record = must(state, event.payload.record_id);
+      if (event.payload.content_version === record.content) {
+        record.judgedVersion = event.payload.content_version;
+        record.verdict = event.payload.verdict;
+        record.judge = event.actor;
+        record.lastJudged = seq;
+        record.checked = true;
+      }
+      record.lastSeq = seq;
+      centers = [record.id];
+      evidenceChanged.add(record.id);
+      break;
+    }
+    case "run_started":
+      state.review.runs.set(event.payload.run_id, event);
+      break;
+    case "proposal_submitted":
+      state.review.proposals.set(event.payload.proposal_id, event);
+      break;
+    case "review_decided":
+      state.review.decisions.push(event);
+      break;
+    case "review_undone":
+      state.review.undone.add(event.payload.decision_id);
+      break;
+    case "folder_created":
+      state.folders.set(event.payload.folder_id, { id: event.payload.folder_id, name: event.payload.name, parent: event.payload.parent_id });
+      break;
+    case "folder_renamed": {
+      const folder = state.folders.get(event.payload.folder_id);
+      if (folder !== undefined) folder.name = event.payload.name;
+      break;
+    }
+    case "folder_moved": {
+      const folder = state.folders.get(event.payload.folder_id);
+      if (folder !== undefined) folder.parent = event.payload.parent_id;
+      break;
+    }
+    case "note_created":
+      state.notes.set(event.payload.note_id, { id: event.payload.note_id, folder: event.payload.folder_id, title: event.payload.title, blocks: [], rev: 0, trashed: false });
+      break;
+    case "note_saved": {
+      const note = state.notes.get(event.payload.note_id);
+      if (note !== undefined) {
+        note.blocks = event.payload.blocks;
+        note.rev += 1;
+      }
+      break;
+    }
+    case "note_moved": {
+      const note = state.notes.get(event.payload.note_id);
+      if (note !== undefined) note.folder = event.payload.folder_id;
+      break;
+    }
+    case "note_trashed":
+    case "note_restored": {
+      const note = state.notes.get(event.payload.note_id);
+      if (note !== undefined) note.trashed = event.type === "note_trashed";
+      break;
+    }
+    default: {
+      const exhaustive: never = event;
+      throw new Error(`不认识的事件：${JSON.stringify(exhaustive)}`);
+    }
+  }
+
+  for (const id of recount) recountContradictions(state, id);
+  for (const id of recount) evidenceChanged.add(id);
+  markReviewTodo(state, event, centers, withdrawn);
+  if (evidenceChanged.size > 0) updateEvidence(state, evidenceChanged);
+  state.seq = seq;
+}
