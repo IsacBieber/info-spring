@@ -355,7 +355,10 @@ export class Store {
         source.previous_source_id,
       );
     }
-    const events = this.readEvents();
+    const voided = new Set<number>(
+      (this.db.query("SELECT seq FROM voided").all() as Array<{ seq: number }>).map((row) => row.seq),
+    );
+    const events = this.readEvents().filter((event) => !voided.has(event.seq));
     const ctx: ProjectionContext = { db: replay.db, hashOps: [], notes: {} };
     // “触及”的记录要在事件当时的状态下取（移动事件的旧父不在 payload 里），先记下来。
     const touchedBySeq = new Map<number, readonly string[]>();
@@ -497,6 +500,74 @@ export class Store {
     };
   }
 
+/**
+   * 撤销后重建派生表（G18 回滚）：按“跳过作废事件”的规则重放，把 P1–P9/S1–S6 整表替换掉，
+   * 摘要扫描重算，搜索索引重灌。事件表本身不动（只追加）。
+   */
+  rebuildDerived(voidedSeqs: ReadonlySet<number>): void {
+    const replay = this.buildReplaySkipping(voidedSeqs);
+    try {
+      const run = this.db.transaction(() => {
+        for (const meta of DERIVED_TABLES) {
+          this.db.query(`DELETE FROM ${meta.name}`).run();
+          const rows = replay.db.query(`SELECT * FROM ${meta.name}`).all() as TableRow[];
+          const columns = meta.columns;
+          const placeholders = columns.map(() => "?").join(", ");
+          const insert = this.db.query(
+            `INSERT INTO ${meta.name} (${columns.join(", ")}) VALUES (${placeholders})`,
+          );
+          for (const row of rows) insert.run(...columns.map((column) => row[column] ?? null));
+          const scanned = scanTableDigests(this.db, meta);
+          this.hasher.setTotal(meta, scanned.total.count, scanned.total.digest);
+          for (let bucket = 0; bucket < 256; bucket += 1) {
+            const entry = scanned.buckets.get(bucket);
+            this.hasher.setBucket(meta, bucket, entry?.count ?? 0, entry?.digest ?? 0n);
+          }
+        }
+        this.db.query("DELETE FROM search_index").run();
+        for (const row of this.db.query("SELECT * FROM d_p1_records").all() as TableRow[]) {
+          const keyPointsText = String(row["key_points"] ?? "[]");
+          let keyPoints = "";
+          try {
+            const parsed: unknown = JSON.parse(keyPointsText);
+            if (Array.isArray(parsed)) {
+              keyPoints = parsed
+                .map((item) => (typeof item === "object" && item !== null && typeof (item as { text?: unknown }).text === "string" ? String((item as { text: string }).text) : ""))
+                .join(" ");
+            }
+          } catch {
+            keyPoints = "";
+          }
+          indexDoc(this.db, "record", String(row["record_id"] ?? ""), `${String(row["title"] ?? "")} ${String(row["purpose"] ?? "")} ${keyPoints} ${String(row["detail"] ?? "")}`);
+        }
+        for (const source of this.readSources()) indexDoc(this.db, "source", source.source_id, source.text);
+      });
+      run();
+    } finally {
+      replay.close();
+    }
+  }
+
+  /** 跳过作废事件的全量重放（内存库）。 */
+  private buildReplaySkipping(voidedSeqs: ReadonlySet<number>): Store {
+    const replay = Store.open(":memory:");
+    const insertSource = replay.db.query(
+      "INSERT INTO sources (source_id, kind, locator, text, previous_source_id) VALUES (?, ?, ?, ?, ?)",
+    );
+    for (const source of this.readSources()) {
+      insertSource.run(source.source_id, source.kind, source.locator, source.text, source.previous_source_id);
+    }
+    const ctx: ProjectionContext = { db: replay.db, hashOps: [], notes: {} };
+    const events = this.readEvents().filter((event) => !voidedSeqs.has(event.seq));
+    for (const event of events) {
+      for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
+      applyProjection(ctx, event);
+      markReviewTodo(ctx, event);
+    }
+    computeStateBatch(ctx, events);
+    replay.hasher.apply(ctx.hashOps);
+    return replay;
+  }
   // -------------------------------------------------------------------------
   // 编号、令牌、调用记录、问题、幂等响应（M4 提交流水线用）
   // -------------------------------------------------------------------------
