@@ -1,0 +1,158 @@
+/**
+ * 账本与内存状态（T-10 至 T-13 的新引擎版）：只追加、写入原子、重放确定、快照恢复一致、自检能发现并定位、v1 库升级。
+ */
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { NewEvent } from "../../../shared/schema/events";
+import { Library } from "../../src/engine/library";
+import { Store } from "../../src/store/store";
+import { advancedScenario, baseScenario } from "../fixtures/scenario";
+import { generate } from "../gen/generator";
+
+function tempDir(): { path: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "spring-lib-"));
+  return {
+    path: join(dir, "spring.db"),
+    cleanup: () => {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Windows 上刚关掉的库文件可能还被占着一会儿；临时目录留着无妨
+      }
+    },
+  };
+}
+
+function withLibrary<T>(body: (library: Library, path: string) => T, options = {}): T {
+  const { path, cleanup } = tempDir();
+  const library = Library.open(path, options);
+  try {
+    return body(library, path);
+  } finally {
+    try {
+      library.close();
+    } catch {
+      // 测试里可能已经关过
+    }
+    cleanup();
+  }
+}
+
+describe("T-10 只追加", () => {
+  test("事件、原文、作废、调用、读写集、回执都不许改、不许删", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      library.ledger.addVoided([1], 2);
+      library.ledger.recordCall({ call_id: "c1", at: "t", entry: "cli", op: "commit", ok: true, code: null, question_id: null, fingerprint: null, attempts: 1 });
+      library.ledger.saveRwset(1, ["r1"], ["r1"]);
+      library.ledger.saveResponse("req", "fp", {}, 1);
+      for (const sql of [
+        "UPDATE events SET actor = 'x'", "DELETE FROM events", "UPDATE sources SET text = 'x'", "DELETE FROM sources",
+        "UPDATE voided SET voided_by = 9", "DELETE FROM voided", "UPDATE calls SET ok = 0", "DELETE FROM calls",
+        "UPDATE rwsets SET reads = '[]'", "DELETE FROM rwsets", "UPDATE responses SET result = ''", "DELETE FROM responses",
+      ]) {
+        expect(() => library.db.exec(sql)).toThrow("只追加");
+      }
+    });
+  });
+});
+
+describe("T-11 写入原子", () => {
+  for (const step of ["append", "apply"] as const) {
+    test(`${step} 之后出错：磁盘和内存都回到写入前`, () => {
+      withLibrary((library) => {
+        library.appendEvents(baseScenario());
+        const before = { seq: library.eventCount(), digest: JSON.stringify(library.digest()) };
+        expect(() => library.appendEvents(advancedScenario(), { failAfter: step })).toThrow("注入的失败");
+        expect({ seq: library.eventCount(), digest: JSON.stringify(library.digest()) }).toEqual(before);
+        expect(library.readSources().length).toBe(1);
+      });
+    });
+  }
+
+  test("附带写入失败时事件也不写", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      const before = library.eventCount();
+      expect(() =>
+        library.write(advancedScenario(), {
+          extra: () => {
+            throw new Error("附带写入失败");
+          },
+        }),
+      ).toThrow("附带写入失败");
+      expect(library.eventCount()).toBe(before);
+      expect(library.verify().ok).toBe(true);
+    });
+  });
+});
+
+describe("T-12 / T-13 重放、快照与自检", () => {
+  test("同一批事件，关掉重开（走快照）与从头重放的摘要相同", () => {
+    const { path, cleanup } = tempDir();
+    try {
+      const events: NewEvent[] = generate(7, 400).events;
+      const first = Library.open(path, { snapshotEvery: 50 });
+      for (let index = 0; index < events.length; index += 37) first.appendEvents(events.slice(index, index + 37));
+      const digest = JSON.stringify(first.digest());
+      expect(first.verify().ok).toBe(true);
+      first.close();
+      const second = Library.open(path, { snapshotEvery: 50 });
+      expect(JSON.stringify(second.digest())).toBe(digest);
+      expect(second.verifySnapshot().ok).toBe(true);
+      second.close();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("内存被改坏：自检发现，并定位到那张表", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      const record = library.state.records.get("r2");
+      if (record === undefined) throw new Error("没有 r2");
+      record.title = "被悄悄改坏的标题";
+      const report = library.verify();
+      expect(report.ok).toBe(false);
+      expect(report.mismatches.map((item) => item.table)).toEqual(["d_p1_records"]);
+      expect(report.mismatches[0]?.buckets.length).toBe(1);
+    });
+  });
+
+  test("作废事件后从作废点前的快照重算：等于去掉那些事件从头重放", () => {
+    withLibrary((library) => {
+      const events = generate(3, 300).events;
+      library.appendEvents(events.slice(0, 150));
+      library.appendEvents(events.slice(150));
+      library.atomically(() => {
+        library.ledger.addVoided([250, 251], library.eventCount());
+        library.reload(250);
+      });
+      expect(library.verify().ok).toBe(true);
+    }, { snapshotEvery: 100 });
+  });
+});
+
+describe("v1 库升级", () => {
+  test("旧版库（派生值存成表）打开后派生表被丢掉，状态从事件重算，与直接写进新库的一样", () => {
+    const { path, cleanup } = tempDir();
+    try {
+      const old = Store.open(path);
+      old.appendEvents([...baseScenario(), ...advancedScenario()]);
+      old.close();
+      const upgraded = Library.open(path);
+      const tables = (upgraded.db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name);
+      expect(tables.filter((name) => name.startsWith("d_"))).toEqual([]);
+      const digest = JSON.stringify(upgraded.digest());
+      upgraded.close();
+      withLibrary((fresh) => {
+        fresh.appendEvents([...baseScenario(), ...advancedScenario()]);
+        expect(JSON.stringify(fresh.digest())).toBe(digest);
+      });
+    } finally {
+      cleanup();
+    }
+  });
+});
