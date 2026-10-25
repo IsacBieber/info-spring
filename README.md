@@ -17,8 +17,8 @@
 | `docs/2026-10-26-交接：前端完成与后端起点.md` | 新窗口从这里开始 |
 | `prototype/index.html` | 单文件界面原型（第 3 版），只用于验证设计 |
 | `frontend/` | 正式前端：React + TypeScript + Vite + shadcn/ui |
-| `backend/` | 正式后端（待建，按实现方案从 M0 开始） |
-| `shared/` | 前后端共用：结构定义与文字处理（待建，M0 起） |
+| `backend/` | 正式后端（按实现方案逐个里程碑实现，从 M0 起） |
+| `shared/` | 前后端共用：结构定义、文字处理、版面常数 |
 
 ## 运行前端
 
@@ -31,6 +31,18 @@ npm run dev
 ```
 
 打开 http://localhost:5173 。目前使用 `src/data/sample.ts` 里的示例数据，尚未连接后端。
+
+## 后端开发
+
+需要 Bun 1.4.4（版本写死在 `.bun-version` 和 `package.json` 的 `engines` 里）。
+
+```text
+bun install
+bun test
+bun run typecheck
+```
+
+当前进度：**M0 已完成**（仓库骨架、`shared/layout.json`、全部错误码）。之后按实现方案第 8 节（M0–M13）逐个里程碑做，每个里程碑在单独分支上提交。
 
 ## 设计文档阅读顺序
 

@@ -1,0 +1,8 @@
+{
+  "readerWidthPx": 760,
+  "titleFontSizePx": 24,
+  "bodyFontSizePx": 16,
+  "keyPointsPerRecordMax": 5,
+  "tooWideChildThreshold": 12,
+  "receiptRelatedRecords": 3
+}
