@@ -170,6 +170,62 @@ export const CommitRequestSchema = z
   .strict();
 
 export type CommitRequest = z.infer<typeof CommitRequestSchema>;
+
+/**
+ * 复核里提出的一处改动（规则总表 G1–G9）。一处改动只含一个操作（G1，写法同 commit 的 op），
+ * 改动编号、起始版本、分组、依赖都由程序定，不由 Agent 报。复核不收新原文：只能引已收录的原文。
+ */
+export const ProposalInputSchema = z
+  .object({
+    op: OpSchema,
+    summary: z.string().min(1),
+    reason: z.string().min(1),
+    cites: z.array(CiteSchema),
+    /** G3a：修订文字时旧句 → 新句的对应，句号从 1 起。 */
+    sentence_map: z
+      .array(z.object({ old: z.array(z.number().int().positive()), new: z.array(z.number().int().positive()) }).strict())
+      .optional(),
+    /** G9：和一条待处理改动改同一处时，说明是基于它继续还是取代它。 */
+    overlap: z.object({ pending_id: z.string().min(1), mode: z.enum(["继续", "取代"]) }).strict().optional(),
+  })
+  .strict();
+
+export type ProposalInput = z.infer<typeof ProposalInputSchema>;
+
+export const JudgmentInputSchema = z
+  .object({
+    record_id: z.string().min(1),
+    content_version: z.number().int().nonnegative(),
+    verdict: z.enum(["一致", "有误", "不确定"]),
+    key_points: z.array(
+      z
+        .object({
+          kp_id: z.string().min(1),
+          cite: z.object({ source_id: z.string().min(1), quote: z.string().min(1) }).strict().nullable(),
+          verdict: z.enum(["一致", "有误", "不确定"]),
+        })
+        .strict(),
+    ),
+    uncited: z.array(z.object({ sentence_no: z.number().int().positive(), verdict: z.enum(["已覆盖", "不重要", "遗漏"]) }).strict()),
+    note: z.string().optional(),
+  })
+  .strict();
+
+export type JudgmentInput = z.infer<typeof JudgmentInputSchema>;
+
+/** review_submit：一块记录的判断和改动；令牌可以是 next 和 go 给的几张。 */
+export const ReviewSubmitSchema = z
+  .object({
+    run_id: z.string().min(1),
+    tokens: z.array(z.string().min(1)).min(1),
+    judgments: z.array(JudgmentInputSchema).default([]),
+    proposals: z.array(ProposalInputSchema).default([]),
+    /** 交回的同时取下一块（操作与接口 2.3）。 */
+    next: z.boolean().default(false),
+  })
+  .strict();
+
+export type ReviewSubmit = z.infer<typeof ReviewSubmitSchema>;
 export type Op = z.infer<typeof OpSchema>;
 export type SourceInput = z.infer<typeof SourceInputSchema>;
 

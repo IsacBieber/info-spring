@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { Store } from "../store/store";
 import { commit } from "../write/commit";
 import { note, path, prepare, queue as queueOp, read, search, trees } from "../read/ops";
-import { decide, undo, queue as reviewQueue, timeline } from "../review/queue";
+import { acceptGroup, comments, decide, undo, queue as reviewQueue, timeline } from "../review/queue";
 import { checklist, finish, go, next, start, status as reviewStatus, submit } from "../review/run";
 
 export interface ServiceInfo {
@@ -54,8 +54,49 @@ export function readServiceLock(home: string): ServiceInfo | null {
   }
 }
 
+/**
+ * 谁在写（规则总表 2.3“一版的作者”）。执行者由入口决定，绝不从请求里读：
+ * - 网页是你本人：`user`；
+ * - MCP 和命令行是 Agent：`agent:<模型名>`，模型名从环境变量 SPRING_MODEL 读（在 Harness 的 MCP 配置里设）。
+ *   读不到就拒绝一切写入（实现方案第 6 节），免得 Agent 冒用别的名字或冒充你。
+ */
+export function actorForEntry(entry: string): string | null {
+  if (entry === "web") return "user";
+  const model = process.env["SPRING_MODEL"]?.trim();
+  return model === undefined || model.length === 0 ? null : `agent:${model}`;
+}
+
+const AGENT_WRITES = new Set(["commit", "review_start", "review_submit", "review_finish"]);
+/** 评审决定只能由你在网页上做：Agent 不能接受、拒绝或撤回自己提出的改动。 */
+const USER_ONLY = new Set(["decide", "undo", "accept_group"]);
+
+function noModel(): DispatchResult {
+  return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "actor", reason: "没有配置模型名（环境变量 SPRING_MODEL）", next: "在 Agent 的 MCP 配置里设 SPRING_MODEL，再重试" }] };
+}
+
+/** 会改库的操作：检查和写入放在同一个“立即”事务里，多个进程（几个 Agent 会话）同时写也不会交错。 */
+const WRITES = new Set([...AGENT_WRITES, ...USER_ONLY, "review_next", "review_go", "trees", "path", "read", "search", "prepare"]);
+
 /** 同一个库的单一入口：所有调用都经过它分发（CLI/MCP/网页共用）。 */
 export function dispatch(store: Store, op: string, input: Record<string, unknown>, at: string, entry: string): DispatchResult {
+  if (!WRITES.has(op)) return dispatchInner(store, op, input, at, entry);
+  // 读操作也会发令牌（写 tokens 表），一并串行
+  let result: DispatchResult = { ok: false };
+  store.db.transaction(() => {
+    result = dispatchInner(store, op, input, at, entry);
+  }).immediate();
+  return result;
+}
+
+function dispatchInner(store: Store, op: string, input: Record<string, unknown>, at: string, entry: string): DispatchResult {
+  const actor = actorForEntry(entry);
+  if (AGENT_WRITES.has(op) && (actor === null || actor === "user")) {
+    if (actor === "user") return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "op", reason: "网页不能改记录（操作与接口 4.3）", next: null }] };
+    return noModel();
+  }
+  if (USER_ONLY.has(op) && entry !== "web") {
+    return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "op", reason: "评审决定只能由用户在网页上做", next: "把改动留在评审队列里，告诉用户去评审页处理" }] };
+  }
   try {
     switch (op) {
       case "trees":
@@ -82,33 +123,34 @@ export function dispatch(store: Store, op: string, input: Record<string, unknown
       case "note":
         return { ok: true, result: note(store, typeof input["id"] === "string" ? input["id"] : null) };
       case "queue":
-        return { ok: true, result: { proposals: reviewQueue(store) } };
+        return { ok: true, result: { proposals: reviewQueue(store).filter((view) => view.status === "待处理" || view.status === "需先接受依赖"), comments: comments(store) } };
+      case "review_queue":
+        return { ok: true, result: { proposals: reviewQueue(store), timeline: timeline(store) } };
       case "timeline":
         return { ok: true, result: { rows: timeline(store) } };
       case "commit":
-        return { ok: true, result: commit(store, input, { entry, actor: String(input["actor"] ?? "agent:unknown"), at }) };
+        return { ok: true, result: commit(store, input, { entry, actor: actor ?? "agent:unknown", at }) };
       case "decide":
         return { ok: true, result: decide(store, String(input["proposal_id"] ?? ""), input["decision"] as "接受" | "拒绝" | "修改后接受" | "二选一", (input["options"] as Record<string, never> | undefined) ?? {}) };
+      case "accept_group":
+        return { ok: true, result: acceptGroup(store, String(input["group"] ?? "")) };
       case "undo":
-        return { ok: true, result: undo(store, String(input["decision_id"] ?? ""), input["closure"] as number[] | undefined) };
-      case "review_start":
-        return { ok: true, result: start(store) };
+        return { ok: true, result: undo(store, String(input["decision_id"] ?? ""), input["confirm"] as number[] | undefined) };
+      case "review_start": {
+        const scope = Array.isArray(input["scope"]) ? (input["scope"] as string[]) : "全库";
+        const started = start(store, scope, actor ?? "agent:unknown");
+        // F9：新一轮开始时，先交出队列里待处理的改动和你留过的意见
+        const pending = reviewQueue(store).filter((view) => view.status === "待处理" || view.status === "需先接受依赖");
+        return { ok: started.ok, result: { ...started, pending, comments: comments(store) } };
+      }
       case "review_next":
         return { ok: true, result: next(store, String(input["run_id"] ?? ""), Number(input["budget"] ?? 20_000)) };
       case "review_go":
-        return { ok: true, result: go(store, String(input["record_id"] ?? "")) };
-      case "review_submit":
-        return {
-          ok: true,
-          result: submit({
-            store,
-            runId: String(input["run_id"] ?? ""),
-            token: String(input["token"] ?? ""),
-            judgments: (input["judgments"] as never[]) ?? [],
-            proposals: (input["proposals"] as never[]) ?? [],
-            model: String(input["model"] ?? "unknown"),
-          }),
-        };
+        return { ok: true, result: go(store, String(input["record_id"] ?? ""), String(input["run_id"] ?? "")) };
+      case "review_submit": {
+        const { budget, ...request } = input;
+        return { ok: true, result: submit(store, request, actor ?? "agent:unknown", Number(budget ?? 20_000)) };
+      }
       case "review_status":
         return { ok: true, result: reviewStatus(store, String(input["run_id"] ?? "")) };
       case "review_finish":
@@ -119,7 +161,7 @@ export function dispatch(store: Store, op: string, input: Record<string, unknown
         return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "op", reason: `没有这个操作：${op}` }] };
     }
   } catch (caught) {
-    return { ok: false, errors: [{ code: "INTERNAL", at: "op", reason: caught instanceof Error ? caught.message : "内部错误" }] };
+    return { ok: false, errors: [{ code: "INTERNAL", at: "op", reason: caught instanceof Error ? caught.message : "内部错误", next: "这是程序的问题，不是你的写法问题：把这条返回原样告诉用户，停止重试" }] };
   }
 }
 
@@ -151,12 +193,12 @@ export function ensureService(store: Store, home: string): StartedService {
       const payload = (await request.json()) as { op?: unknown; input?: unknown };
       const op = String(payload.op ?? "");
       const input = (payload.input as Record<string, unknown> | undefined) ?? {};
-      if (op === "commit" || op === "decide" || op === "undo") {
-        const result = chain.then(() => dispatch(store, op, input, new Date().toISOString(), "web"));
+      if (op === "commit" || op === "decide" || op === "undo" || op === "accept_group" || op.startsWith("review_")) {
+        const result = chain.then(() => dispatch(store, op, input, new Date().toISOString(), "cli"));
         chain = result.catch(() => undefined);
         return Response.json(await result);
       }
-      return Response.json(dispatch(store, op, input, new Date().toISOString(), "web"));
+      return Response.json(dispatch(store, op, input, new Date().toISOString(), "cli"));
     },
   });
   const info: ServiceInfo = { pid: process.pid, port: server.port ?? 0, token };

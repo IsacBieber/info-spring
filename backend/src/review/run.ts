@@ -1,24 +1,28 @@
 /**
- * 复核流程（M6；操作与接口 2.3、规则总表 F1–F12）。
- * review start / next / go / submit / status / finish；块按先序连续装满预算（P6 的简化版）。
+ * 复核流程（操作与接口 2.3；规则总表 F1–F12；待解算法问题 P6）。
+ * review start / next / go / submit / status / finish。
+ *
+ * - 清单（F1）：从根可达的有效记录 + 游离记录，按先序（先父后子）排列。
+ * - 查过（F2、F3、E4）：当前内容版本已有复核判断，或这一版是评审接受的复核改动（S5）；
+ *   同一记录同一内容版本不重复查，所以复核清单里“已查”的直接跳过。
+ * - 分块（P6）：从先序里第一条未查的开始，按顺序往块里装，再装一条就超预算时停。
+ *   块的代价 = 块内每条的全文（含原文）+ 块外祖先的摘要（每个只算一次）。
  */
 import type { NewEvent } from "../../../shared/schema/events";
-import type { ErrorDetail } from "../../../shared/schema/requests";
 import { ERRORS } from "../../../shared/schema/errors";
-import { findQuote, splitSentences, textWidth } from "../../../shared/text";
+import { JudgmentInputSchema, ReviewSubmitSchema, type ErrorDetail, type JudgmentInput } from "../../../shared/schema/requests";
+import { findQuote, sentenceSpans, textWidth } from "../../../shared/text";
 import type { Store } from "../store/store";
+import { readKeys } from "../write/rwkeys";
+import { submitProposals } from "./propose";
 
-const AT = () => new Date().toISOString();
+export type { JudgmentInput } from "../../../shared/schema/requests";
+
+const AT = (): string => new Date().toISOString();
 
 function err(code: string, at: string, extras: Record<string, unknown> = {}): ErrorDetail {
   const spec = ERRORS[code as keyof typeof ERRORS];
-  return {
-    code,
-    at,
-    reason: spec?.reason ?? "出错了",
-    next: spec?.next ?? null,
-    ...extras,
-  };
+  return { code, at, reason: spec?.reason ?? "出错了", next: spec?.next ?? null, ...extras };
 }
 
 export interface RunView {
@@ -37,16 +41,26 @@ export interface BlockRecord {
   readonly detail: string;
   readonly goal: string | null;
   readonly progress: string | null;
+  readonly content_version: number;
   readonly sources: Array<{ source_id: string; locator: string; text: string }>;
   readonly uncited_sentences: Array<{ source_id: string; sentence_no: number; text: string }>;
+}
+
+export interface Summary {
+  readonly record_id: string;
+  readonly title: string;
+  readonly key_points: string[];
+  /** 本轮已交的判断（远处上文的“新鲜结论”）。 */
+  readonly judged_this_run: string | null;
 }
 
 export interface BlockResult {
   readonly run_id: string;
   readonly block: BlockRecord[];
-  readonly ancestor_summaries: Array<{ record_id: string; title: string; key_points: string[] }>;
-  readonly related_summaries: Array<{ record_id: string; title: string }>;
+  readonly ancestor_summaries: Summary[];
+  readonly related_summaries: Summary[];
   readonly token: string;
+  readonly remaining: number;
   readonly done: boolean;
 }
 
@@ -59,9 +73,7 @@ interface RunRow {
 }
 
 function getRun(store: Store, runId: string): RunRow | null {
-  return store.db
-    .query("SELECT run_id, scope, base_seq, started_seq, finished_seq FROM review_runs WHERE run_id = ?")
-    .get(runId) as RunRow | null;
+  return store.db.query("SELECT run_id, scope, base_seq, started_seq, finished_seq FROM review_runs WHERE run_id = ?").get(runId) as RunRow | null;
 }
 
 function activeRun(store: Store): RunRow | null {
@@ -70,82 +82,25 @@ function activeRun(store: Store): RunRow | null {
     .get() as RunRow | null;
 }
 
-/** 要查的清单：从根可达的有效记录 + 游离记录（F1）。 */
-export function checklist(store: Store, scope: readonly string[] | "全库" = "全库"): string[] {
-  const roots = store.db
-    .query("SELECT record_id FROM d_p1_records WHERE is_root = 1 ORDER BY record_id")
-    .all() as Array<{ record_id: string }>;
-  const rootIds = scope === "全库" ? roots.map((row) => row.record_id) : scope;
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  const visit = (recordId: string): void => {
-    if (seen.has(recordId)) return;
-    seen.add(recordId);
-    const valid = store.getRow("d_p6_valid", "record_id = ?", [recordId]);
-    if (Number(valid?.["valid"] ?? 1) === 0) return;
-    ordered.push(recordId);
-    const children = store.db
-      .query("SELECT child_id FROM d_p4_children WHERE parent_id = ? ORDER BY added_seq")
-      .all(recordId) as Array<{ child_id: string }>;
-    for (const child of children) visit(child.child_id);
-  };
-  for (const rootId of rootIds) visit(rootId);
-  const orphans = store.db
-    .query(
-      "SELECT p.record_id FROM d_p5_roots p LEFT JOIN d_p1_records r ON r.record_id = p.root_id AND r.is_root = 1 " +
-        "WHERE p.root_id IS NULL OR r.record_id IS NULL ORDER BY p.record_id",
-    )
-    .all() as Array<{ record_id: string }>;
-  for (const orphan of orphans) {
-    if (!seen.has(orphan.record_id)) {
-      seen.add(orphan.record_id);
-      ordered.push(orphan.record_id);
-    }
-  }
-  return ordered;
+function scopeOf(run: RunRow): readonly string[] | "全库" {
+  return run.scope === "全库" ? "全库" : (JSON.parse(run.scope) as string[]);
 }
 
-/** 本次复核里“当前内容版本已被判断”的记录（R12）。 */
-export function checkedSet(store: Store, runId: string): Set<string> {
-  const checked = new Set<string>();
-  for (const event of store.readEvents()) {
-    if (event.type !== "judgment_recorded") continue;
-    if (event.payload["run_id"] !== runId) continue;
-    const recordId = event.payload["record_id"];
-    if (typeof recordId !== "string") continue;
-    const versions = store.getRow("d_p2_versions", "record_id = ?", [recordId]);
-    if (Number(versions?.["content_version"] ?? -1) === Number(event.payload["content_version"] ?? -2)) {
-      checked.add(recordId);
-    }
-  }
-  return checked;
+function parentOf(store: Store, recordId: string): string | null {
+  const parent = store.getRow("d_p1_records", "record_id = ?", [recordId])?.["parent_id"];
+  return typeof parent === "string" ? parent : null;
 }
 
-export interface StartResult {
-  readonly ok: boolean;
-  readonly run?: RunView;
-  readonly entry?: { roots: string[]; orphans: string[] };
+function isValid(store: Store, recordId: string): boolean {
+  return Number(store.getRow("d_p6_valid", "record_id = ?", [recordId])?.["valid"] ?? 1) === 1;
 }
 
-/** review start：有未结束的就接着它（F4），否则新开一次。 */
-export function start(store: Store, scope: readonly string[] | "全库" = "全库"): StartResult {
-  const existing = activeRun(store);
-  if (existing !== null) {
-    return {
-      ok: true,
-      run: {
-        run_id: existing.run_id,
-        scope: existing.scope === "全库" ? "全库" : (JSON.parse(existing.scope) as string[]),
-        base_seq: existing.base_seq,
-        finished: false,
-        resumed: true,
-      },
-    };
-  }
-  const runId = `run_${store.nextRunSequence()}`;
-  const list = checklist(store, scope);
-  const roots = list.filter((recordId) => store.getRow("d_p1_records", "record_id = ?", [recordId])?.["is_root"] === 1);
-  const orphans = (
+function childrenOf(store: Store, recordId: string): string[] {
+  return (store.db.query("SELECT child_id FROM d_p4_children WHERE parent_id = ? ORDER BY added_seq, child_id").all(recordId) as Array<{ child_id: string }>).map((row) => row.child_id);
+}
+
+function orphanIds(store: Store): string[] {
+  return (
     store.db
       .query(
         "SELECT p.record_id FROM d_p5_roots p LEFT JOIN d_p1_records r ON r.record_id = p.root_id AND r.is_root = 1 " +
@@ -153,21 +108,85 @@ export function start(store: Store, scope: readonly string[] | "全库" = "全�
       )
       .all() as Array<{ record_id: string }>
   ).map((row) => row.record_id);
+}
+
+/**
+ * 要查的清单（F1）：从根可达的有效记录 + 游离记录，先序排列。
+ * 被取代的记录不查，但要穿过它：它下面可能还挂着留在原处的有效记录。
+ */
+export function checklist(store: Store, scope: readonly string[] | "全库" = "全库"): string[] {
+  const roots = (store.db.query("SELECT record_id FROM d_p1_records WHERE is_root = 1 AND parent_id IS NULL ORDER BY record_id").all() as Array<{ record_id: string }>).map((row) => row.record_id);
+  const rootIds = scope === "全库" ? roots : [...scope];
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const visit = (recordId: string): void => {
+    if (seen.has(recordId)) return;
+    seen.add(recordId);
+    if (isValid(store, recordId)) ordered.push(recordId);
+    for (const child of childrenOf(store, recordId)) visit(child);
+  };
+  for (const rootId of rootIds) visit(rootId);
+  if (scope === "全库") {
+    for (const orphan of orphanIds(store)) {
+      if (seen.has(orphan)) continue;
+      // 游离记录从它所在的最高一级开始先序展开
+      let top = orphan;
+      for (let parent = parentOf(store, top); parent !== null && !seen.has(parent); parent = parentOf(store, top)) top = parent;
+      visit(top);
+    }
+  }
+  return ordered;
+}
+
+/** 当前内容版本已经查过（S5，规则总表 E4）。 */
+function isChecked(store: Store, recordId: string): boolean {
+  return Number(store.getRow("d_s5_checked", "record_id = ?", [recordId])?.["checked"] ?? 0) === 1;
+}
+
+/** R12：本次复核清单里已查过的记录。 */
+export function checkedSet(store: Store, runId: string): Set<string> {
+  const run = getRun(store, runId);
+  if (run === null) return new Set();
+  return new Set(checklist(store, scopeOf(run)).filter((recordId) => isChecked(store, recordId)));
+}
+
+export interface StartResult {
+  readonly ok: boolean;
+  readonly run?: RunView;
+  readonly entry?: { roots: string[]; orphans: string[] };
+  readonly errors?: readonly ErrorDetail[];
+}
+
+/** review start：有未结束的就接着它（F4），否则新开一次。 */
+export function start(store: Store, scope: readonly string[] | "全库" = "全库", actor = "agent:unknown"): StartResult {
+  const existing = activeRun(store);
+  if (existing !== null) {
+    return { ok: true, run: { run_id: existing.run_id, scope: scopeOf(existing), base_seq: existing.base_seq, finished: false, resumed: true } };
+  }
+  if (scope !== "全库") {
+    const missing = scope.filter((rootId) => store.getRow("d_p1_records", "record_id = ?", [rootId]) === null);
+    if (missing.length > 0) return { ok: false, errors: [err("NOT_FOUND", "scope", { records: missing })] };
+  }
+  const runId = `run_${store.nextRunSequence()}`;
   const baseSeq = store.eventCount();
   const event: NewEvent = {
     type: "run_started",
-    actor: "agent:reviewer",
+    actor,
     at: AT(),
     payload: { run_id: runId, scope: scope === "全库" ? "全库" : [...scope], base_seq: baseSeq },
   };
-  store.appendEvents([event]);
-  store.db
-    .query("INSERT INTO review_runs (run_id, scope, base_seq, started_seq, finished_seq) VALUES (?, ?, ?, ?, NULL)")
-    .run(runId, scope === "全库" ? "全库" : JSON.stringify(scope), baseSeq, store.eventCount());
+  store.appendEvents([event], {
+    extraWrites: () => {
+      store.db
+        .query("INSERT INTO review_runs (run_id, scope, base_seq, started_seq, finished_seq) VALUES (?, ?, ?, ?, NULL)")
+        .run(runId, scope === "全库" ? "全库" : JSON.stringify(scope), baseSeq, store.eventCount());
+    },
+  });
+  const list = checklist(store, scope);
   return {
     ok: true,
     run: { run_id: runId, scope, base_seq: baseSeq, finished: false, resumed: false },
-    entry: { roots, orphans },
+    entry: { roots: list.filter((recordId) => store.getRow("d_p1_records", "record_id = ?", [recordId])?.["is_root"] === 1), orphans: orphanIds(store) },
   };
 }
 
@@ -195,7 +214,7 @@ function recordRow(store: Store, recordId: string): RecordRow | null {
   };
 }
 
-function parseKeyPoints(json: string): Array<{ kp_id: string; text: string; cite: { source_id: string; quote: string } | null }> {
+export function parseKeyPoints(json: string): Array<{ kp_id: string; text: string; cite: { source_id: string; quote: string } | null }> {
   try {
     const parsed: unknown = JSON.parse(json);
     if (!Array.isArray(parsed)) return [];
@@ -214,30 +233,39 @@ function parseKeyPoints(json: string): Array<{ kp_id: string; text: string; cite
   }
 }
 
+/**
+ * 原文里没被这条记录的任何关键结论引用的句子（R7，F5 的“原文 → 记录”方向）。
+ * 句子与引文在原文里的位置有重叠就算引用了。句号从 1 起，与 judgment 的 sentence_no 对应。
+ */
+export function uncitedSentences(
+  keyPoints: ReadonlyArray<{ cite: { source_id: string; quote: string } | null }>,
+  sources: ReadonlyArray<{ source_id: string; text: string }>,
+): Array<{ source_id: string; sentence_no: number; text: string }> {
+  const result: Array<{ source_id: string; sentence_no: number; text: string }> = [];
+  for (const source of sources) {
+    const ranges: Array<{ start: number; end: number }> = [];
+    for (const keyPoint of keyPoints) {
+      if (keyPoint.cite === null || keyPoint.cite.source_id !== source.source_id) continue;
+      const found = findQuote(source.text, keyPoint.cite.quote);
+      if (found.kind === "found") ranges.push({ start: found.originalStart, end: found.originalEnd });
+    }
+    sentenceSpans(source.text).forEach((sentence, index) => {
+      const cited = ranges.some((range) => range.start < sentence.end && sentence.start < range.end);
+      if (!cited) result.push({ source_id: source.source_id, sentence_no: index + 1, text: sentence.text });
+    });
+  }
+  return result;
+}
+
 function blockRecord(store: Store, recordId: string): BlockRecord | null {
   const row = recordRow(store, recordId);
   if (row === null) return null;
   const keyPoints = parseKeyPoints(row.key_points);
-  const sourceIds = new Set(keyPoints.flatMap((keyPoint) => (keyPoint.cite === null ? [] : [keyPoint.cite.source_id])));
-  const sources = store
-    .readSources()
-    .filter((source) => sourceIds.has(source.source_id))
-    .map((source) => ({ source_id: source.source_id, locator: source.locator, text: source.text }));
-  const uncited: Array<{ source_id: string; sentence_no: number; text: string }> = [];
-  for (const source of sources) {
-    const sentences = splitSentences(source.text);
-    const cited = new Set<number>();
-    for (const keyPoint of keyPoints) {
-      if (keyPoint.cite === null || keyPoint.cite.source_id !== source.source_id) continue;
-      const normalizedQuote = keyPoint.cite.quote.replace(/\s+/gu, " ").trim();
-      sentences.forEach((sentence, index) => {
-        if (sentence.replace(/\s+/gu, " ").trim().includes(normalizedQuote)) cited.add(index);
-      });
-    }
-    sentences.forEach((sentence, index) => {
-      if (!cited.has(index)) uncited.push({ source_id: source.source_id, sentence_no: index + 1, text: sentence });
-    });
-  }
+  const sourceIds = [...new Set(keyPoints.flatMap((keyPoint) => (keyPoint.cite === null ? [] : [keyPoint.cite.source_id])))];
+  const sources = sourceIds.flatMap((sourceId) => {
+    const source = store.db.query("SELECT source_id, locator, text FROM sources WHERE source_id = ?").get(sourceId) as { source_id: string; locator: string; text: string } | null;
+    return source === null ? [] : [source];
+  });
   return {
     record_id: recordId,
     title: row.title,
@@ -246,261 +274,285 @@ function blockRecord(store: Store, recordId: string): BlockRecord | null {
     detail: row.detail,
     goal: row.goal,
     progress: row.progress,
+    content_version: Number(store.getRow("d_p2_versions", "record_id = ?", [recordId])?.["content_version"] ?? 0),
     sources,
-    uncited_sentences: uncited,
+    uncited_sentences: uncitedSentences(keyPoints, sources),
   };
 }
 
-function summarise(store: Store, recordId: string): { record_id: string; title: string; key_points: string[] } | null {
-  const row = recordRow(store, recordId);
-  if (row === null) return null;
-  return { record_id: recordId, title: row.title, key_points: parseKeyPoints(row.key_points).map((keyPoint) => keyPoint.text) };
+/** 全文代价 w(v)：记录本身的文字 + 它引的原文（P6）。 */
+function fullCost(record: BlockRecord): number {
+  const own = [record.title, record.purpose, record.detail, record.goal ?? "", record.progress ?? "", ...record.key_points.map((keyPoint) => keyPoint.text)].join("");
+  return textWidth(own) + record.sources.reduce((sum, source) => sum + textWidth(source.text), 0);
 }
 
-/** review next：从先序第一条未查的开始，连续装满预算（P6 简化：只按字数）。 */
-export function next(store: Store, runId: string, budgetChars = 20_000): BlockResult {
+/** 本轮对这条记录已交的判断（给远处上文的摘要附上）。 */
+function judgedThisRun(store: Store, runId: string, recordId: string): string | null {
+  const events = store.readEventsOfType("judgment_recorded", { includeVoided: false }).filter((event) => event.payload["run_id"] === runId && event.payload["record_id"] === recordId);
+  const last = events.at(-1);
+  return last === undefined ? null : String(last.payload["verdict"] ?? "");
+}
+
+function summarise(store: Store, runId: string, recordId: string): Summary | null {
+  const row = recordRow(store, recordId);
+  if (row === null) return null;
+  return { record_id: recordId, title: row.title, key_points: parseKeyPoints(row.key_points).map((keyPoint) => keyPoint.text), judged_this_run: judgedThisRun(store, runId, recordId) };
+}
+
+/** 摘要代价 s(u)：标题 + 关键结论（P6）。 */
+function summaryCost(summary: Summary): number {
+  return textWidth(summary.title + summary.key_points.join(""));
+}
+
+function ancestorsOf(store: Store, recordId: string): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>([recordId]);
+  for (let cursor = parentOf(store, recordId); cursor !== null && !seen.has(cursor); cursor = parentOf(store, cursor)) {
+    seen.add(cursor);
+    result.push(cursor);
+  }
+  return result;
+}
+
+/**
+ * P6 分块：在“块是先序里连续一段未查记录”的前提下，从第一条开始装到再装一条就超预算为止，块数最少。
+ * 单独一条就超预算时，这一块只放它（超长记录另行分页，不在 P6 内）。
+ */
+export function planBlock(
+  order: readonly string[],
+  full: (recordId: string) => number,
+  ancestors: (recordId: string) => readonly string[],
+  summary: (recordId: string) => number,
+  budget: number,
+): string[] {
+  const block: string[] = [];
+  const inBlock = new Set<string>();
+  let cost = 0;
+  const summarised = new Set<string>();
+  for (const recordId of order) {
+    // 加入 v：加 w(v)；v 若原本是块外祖先，去掉它的摘要；再加上 v 的祖先里还不在块内、也还没算过的摘要
+    let delta = full(recordId);
+    if (summarised.has(recordId)) delta -= summary(recordId);
+    const newAncestors = ancestors(recordId).filter((ancestor) => !inBlock.has(ancestor) && !summarised.has(ancestor));
+    delta += newAncestors.reduce((sum, ancestor) => sum + summary(ancestor), 0);
+    if (block.length > 0 && cost + delta > budget) break;
+    block.push(recordId);
+    inBlock.add(recordId);
+    summarised.delete(recordId);
+    for (const ancestor of newAncestors) summarised.add(ancestor);
+    cost += delta;
+  }
+  return block;
+}
+
+/** review next：取下一块。 */
+export function next(store: Store, runId: string, budgetChars = 20_000): BlockResult | { ok: false; errors: ErrorDetail[] } {
   const run = getRun(store, runId);
-  if (run === null) throw new Error("复核不存在");
-  const scope = run.scope === "全库" ? "全库" : (JSON.parse(run.scope) as string[]);
-  const list = checklist(store, scope);
-  const checked = checkedSet(store, runId);
-  const blockIds: string[] = [];
-  let used = 0;
-  let started = false;
-  for (const recordId of list) {
-    if (checked.has(recordId) && !started) continue;
-    const row = recordRow(store, recordId);
-    if (row === null) continue;
-    const cost = textWidth(`${row.title}${row.purpose}${row.detail}`);
-    if (started && used + cost > budgetChars) break;
-    started = true;
-    blockIds.push(recordId);
-    used += cost;
-  }
-  const block = blockIds.flatMap((recordId) => {
-    const record = blockRecord(store, recordId);
-    return record === null ? [] : [record];
-  });
-  const ancestorSet = new Set<string>();
-  for (const recordId of blockIds) {
-    let cursor = store.getRow("d_p1_records", "record_id = ?", [recordId])?.["parent_id"];
-    while (typeof cursor === "string") {
-      if (!blockIds.includes(cursor)) ancestorSet.add(cursor);
-      cursor = store.getRow("d_p1_records", "record_id = ?", [cursor])?.["parent_id"];
+  if (run === null || run.finished_seq !== null) return { ok: false, errors: [err("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
+  const order = checklist(store, scopeOf(run)).filter((recordId) => !isChecked(store, recordId));
+  const records = new Map<string, BlockRecord>();
+  const recordOf = (recordId: string): BlockRecord | null => {
+    if (!records.has(recordId)) {
+      const record = blockRecord(store, recordId);
+      if (record !== null) records.set(recordId, record);
     }
-  }
+    return records.get(recordId) ?? null;
+  };
+  const summaries = new Map<string, Summary>();
+  const summaryOf = (recordId: string): Summary | null => {
+    if (!summaries.has(recordId)) {
+      const value = summarise(store, runId, recordId);
+      if (value !== null) summaries.set(recordId, value);
+    }
+    return summaries.get(recordId) ?? null;
+  };
+  const blockIds = planBlock(
+    order,
+    (recordId) => {
+      const record = recordOf(recordId);
+      return record === null ? 0 : fullCost(record);
+    },
+    (recordId) => ancestorsOf(store, recordId),
+    (recordId) => {
+      const value = summaryOf(recordId);
+      return value === null ? 0 : summaryCost(value);
+    },
+    budgetChars,
+  );
+  const inBlock = new Set(blockIds);
+  const ancestorIds: string[] = [];
+  for (const recordId of blockIds) for (const ancestor of ancestorsOf(store, recordId)) if (!inBlock.has(ancestor) && !ancestorIds.includes(ancestor)) ancestorIds.push(ancestor);
   const related = new Set<string>();
   for (const recordId of blockIds) {
-    const rows = store.db
-      .query("SELECT from_id, to_id FROM d_p7_relations WHERE from_id = ? OR to_id = ?")
-      .all(recordId, recordId) as Array<{ from_id: string; to_id: string }>;
+    const rows = store.db.query("SELECT from_id, to_id FROM d_p7_relations WHERE from_id = ? OR to_id = ?").all(recordId, recordId) as Array<{ from_id: string; to_id: string }>;
     for (const row of rows) related.add(row.from_id === recordId ? row.to_id : row.from_id);
   }
-  for (const id of blockIds) related.delete(id);
-  const reads = blockIds.flatMap((recordId) => {
+  for (const id of [...inBlock, ...ancestorIds]) related.delete(id);
+  const reads = [...blockIds, ...ancestorIds, ...related].flatMap((recordId) => {
     const version = store.semanticVersion(recordId);
     return version === null ? [] : [{ record_id: recordId, semantic_version: version }];
   });
-  const token = store.issueToken(reads, AT());
+  const remaining = order.length - blockIds.length;
   return {
     run_id: runId,
-    block,
-    ancestor_summaries: [...ancestorSet].flatMap((id) => {
-      const summary = summarise(store, id);
-      return summary === null ? [] : [summary];
+    block: blockIds.flatMap((recordId) => {
+      const record = recordOf(recordId);
+      return record === null ? [] : [record];
     }),
-    related_summaries: [...related].flatMap((id) => {
-      const summary = summarise(store, id);
-      return summary === null ? [] : [{ record_id: id, title: summary.title }];
+    ancestor_summaries: ancestorIds.flatMap((recordId) => {
+      const value = summaryOf(recordId);
+      return value === null ? [] : [value];
     }),
-    token,
-    done: checked.size + blockIds.filter((id) => !checked.has(id)).length >= list.length,
+    related_summaries: [...related].sort().flatMap((recordId) => {
+      const value = summaryOf(recordId);
+      return value === null ? [] : [value];
+    }),
+    token: store.issueToken(reads, AT()),
+    remaining,
+    done: remaining === 0,
   };
 }
 
-/** review go：单独看一条记录（细节 + 附近全文 + 远处摘要）。 */
-export function go(store: Store, recordId: string): {
+/** review go：单独看一条记录（它的全文 + 父和子的全文 + 更远祖先的摘要）。 */
+export function go(store: Store, recordId: string, runId = ""): {
   record: BlockRecord | null;
   nearby: BlockRecord[];
-  distant: Array<{ record_id: string; title: string }>;
+  distant: Summary[];
   token: string;
 } {
   const record = blockRecord(store, recordId);
   const nearby: BlockRecord[] = [];
-  const parent = store.getRow("d_p1_records", "record_id = ?", [recordId])?.["parent_id"];
-  if (typeof parent === "string") {
+  const parent = parentOf(store, recordId);
+  if (parent !== null) {
     const view = blockRecord(store, parent);
     if (view !== null) nearby.push(view);
   }
-  const children = store.db.query("SELECT child_id FROM d_p4_children WHERE parent_id = ? ORDER BY added_seq").all(recordId) as Array<{ child_id: string }>;
-  for (const child of children) {
-    const view = blockRecord(store, child.child_id);
+  for (const child of childrenOf(store, recordId)) {
+    const view = blockRecord(store, child);
     if (view !== null) nearby.push(view);
   }
-  const distant: Array<{ record_id: string; title: string }> = [];
-  let cursor = typeof parent === "string" ? store.getRow("d_p1_records", "record_id = ?", [parent])?.["parent_id"] : null;
-  while (typeof cursor === "string") {
-    const row = recordRow(store, cursor);
-    if (row !== null) distant.push({ record_id: cursor, title: row.title });
-    cursor = store.getRow("d_p1_records", "record_id = ?", [cursor])?.["parent_id"];
-  }
-  const reads = [recordId, ...nearby.map((entry) => entry.record_id)].flatMap((id) => {
+  const distant = (parent === null ? [] : ancestorsOf(store, parent)).flatMap((ancestor) => {
+    const value = summarise(store, runId, ancestor);
+    return value === null ? [] : [value];
+  });
+  const reads = [recordId, ...nearby.map((entry) => entry.record_id), ...distant.map((entry) => entry.record_id)].flatMap((id) => {
     const version = store.semanticVersion(id);
     return version === null ? [] : [{ record_id: id, semantic_version: version }];
   });
   return { record, nearby, distant, token: store.issueToken(reads, AT()) };
 }
 
-// ---------------------------------------------------------------------------
-// review submit
-// ---------------------------------------------------------------------------
-
-export interface JudgmentInput {
-  readonly record_id: string;
-  readonly content_version: number;
-  readonly verdict: "一致" | "有误" | "不确定";
-  readonly key_points: ReadonlyArray<{
-    kp_id: string;
-    cite: { source_id: string; quote: string } | null;
-    verdict: "一致" | "有误" | "不确定";
-  }>;
-  readonly uncited: ReadonlyArray<{ sentence_no: number; verdict: "已覆盖" | "不重要" | "遗漏" }>;
-  readonly note?: string;
-}
-
-export interface ProposalInput {
-  readonly proposal_id: string;
-  readonly target: string;
-  readonly event: Record<string, unknown>;
-  readonly base_versions: Record<string, number>;
-  readonly summary: string;
-  readonly reason: string;
-  readonly cites: ReadonlyArray<{ source_id: string; quote: string }>;
-}
-
 export interface SubmitResult {
   readonly ok: boolean;
   readonly errors: readonly ErrorDetail[];
+  readonly warnings: readonly ErrorDetail[];
   readonly accepted: string[];
   readonly proposals: string[];
+  readonly next?: BlockResult | { ok: false; errors: ErrorDetail[] };
 }
 
-export function submit(input: {
-  store: Store;
-  runId: string;
-  token: string;
-  judgments: readonly JudgmentInput[];
-  proposals?: readonly ProposalInput[];
-  model: string;
-}): SubmitResult {
-  const { store, runId, token } = input;
+function failure(errors: readonly ErrorDetail[]): SubmitResult {
+  return { ok: false, errors, warnings: [], accepted: [], proposals: [] };
+}
+
+/** F5–F7、F12：一条复核判断的验收。 */
+function checkJudgment(store: Store, judgment: JudgmentInput, readVersions: ReadonlyMap<string, number>, actor: string, index: number): ErrorDetail[] {
+  const at = `judgments[${index}]`;
+  const row = recordRow(store, judgment.record_id);
+  if (row === null) return [err("NOT_FOUND", at, { record: judgment.record_id })];
+  if (!isValid(store, judgment.record_id)) return [err("TARGET_SUPERSEDED", at, { record: judgment.record_id })];
+  // F12：判断的那条记录必须带当前语义版本的读取令牌；判断针对的是当前内容版本
+  const currentSemantic = store.semanticVersion(judgment.record_id);
+  if (!readVersions.has(judgment.record_id)) return [err("NOT_READ", at, { record: judgment.record_id })];
+  const currentContent = Number(store.getRow("d_p2_versions", "record_id = ?", [judgment.record_id])?.["content_version"] ?? -1);
+  if (readVersions.get(judgment.record_id) !== currentSemantic || judgment.content_version !== currentContent) {
+    return [err("STALE_READ", at, { record: judgment.record_id })];
+  }
+  // F6：写这一版的模型，不能给这一版做复核判断
+  const contentAuthor = String(store.getRow("d_s2_startpoints", "record_id = ?", [judgment.record_id])?.["content_author"] ?? "");
+  if (contentAuthor !== "" && contentAuthor === actor) return [err("SAME_MODEL", at, { record: judgment.record_id })];
   const errors: ErrorDetail[] = [];
-  const run = getRun(store, runId);
-  if (run === null || run.finished_seq !== null) {
-    return { ok: false, errors: [err("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })], accepted: [], proposals: [] };
-  }
-  const tokenReads = store.tokenReads(token) ?? [];
-  const readVersions = new Map(tokenReads.map((read) => [read.record_id, read.semantic_version]));
+  const keyPoints = parseKeyPoints(row.key_points);
+  // F5：记录 → 原文：每条关键结论都要有对照
+  const missingKeyPoints = keyPoints.filter((keyPoint) => !judgment.key_points.some((entry) => entry.kp_id === keyPoint.kp_id));
+  if (missingKeyPoints.length > 0) errors.push(err("AUDIT_INCOMPLETE", `${at}.key_points`, { missing: missingKeyPoints.map((keyPoint) => keyPoint.kp_id) }));
+  // F7：判断里的引文要能核验
+  judgment.key_points.forEach((entry, entryIndex) => {
+    if (entry.cite === null) return;
+    const text = store.sourceText(entry.cite.source_id);
+    if (text === null) {
+      errors.push(err("NOT_FOUND", `${at}.key_points[${entryIndex}].cite`, { source: entry.cite.source_id }));
+      return;
+    }
+    const found = findQuote(text, entry.cite.quote);
+    if (found.kind === "not_found") errors.push(err("QUOTE_NOT_FOUND", `${at}.key_points[${entryIndex}].cite`, { nearest: found.nearestSentence }));
+    if (found.kind === "ambiguous") errors.push(err("QUOTE_AMBIGUOUS", `${at}.key_points[${entryIndex}].cite`, { occurrences: found.count }));
+  });
+  // F5：原文 → 记录：每句没被引用的原文都要给结论
+  const record = blockRecord(store, judgment.record_id);
+  const expected = record?.uncited_sentences ?? [];
+  const provided = new Set(judgment.uncited.map((entry) => entry.sentence_no));
+  const missingSentences = expected.filter((sentence) => !provided.has(sentence.sentence_no));
+  if (missingSentences.length > 0) errors.push(err("AUDIT_INCOMPLETE", `${at}.uncited`, { missing_sentences: missingSentences.map((sentence) => ({ source_id: sentence.source_id, sentence_no: sentence.sentence_no })) }));
+  return errors;
+}
 
-  for (const judgment of input.judgments) {
-    const row = recordRow(store, judgment.record_id);
-    if (row === null) {
-      errors.push(err("NOT_FOUND", judgment.record_id));
-      continue;
-    }
-    const versions = store.getRow("d_p2_versions", "record_id = ?", [judgment.record_id]);
-    const currentContentVersion = Number(versions?.["content_version"] ?? -1);
-    if (judgment.content_version !== currentContentVersion || readVersions.get(judgment.record_id) !== currentContentVersion) {
-      errors.push(err("STALE_READ", judgment.record_id));
-      continue;
-    }
-    const contentAuthor = String(store.getRow("d_s2_startpoints", "record_id = ?", [judgment.record_id])?.["content_author"] ?? "");
-    const authorModel = contentAuthor.startsWith("agent:") ? contentAuthor.slice("agent:".length) : contentAuthor;
-    if (authorModel !== "" && authorModel === input.model) {
-      errors.push(err("SAME_MODEL", judgment.record_id));
-      continue;
-    }
-    const keyPoints = parseKeyPoints(row.key_points);
-    // F5：记录 → 原文方向：每条关键结论都要有对照
-    const missingKeyPoints = keyPoints.filter((keyPoint) => !judgment.key_points.some((entry) => entry.kp_id === keyPoint.kp_id));
-    if (missingKeyPoints.length > 0) {
-      errors.push(err("AUDIT_INCOMPLETE", judgment.record_id, { missing: missingKeyPoints.map((keyPoint) => keyPoint.kp_id) }));
-      continue;
-    }
-    // F7：判断里的引文要能核验
-    for (const entry of judgment.key_points) {
-      if (entry.cite === null) continue;
-      const source = store.readSources().find((candidate) => candidate.source_id === entry.cite?.source_id);
-      if (source === undefined) {
-        errors.push(err("NOT_FOUND", `${judgment.record_id}.${entry.kp_id}`));
-        continue;
-      }
-      const found = findQuote(source.text, entry.cite.quote);
-      if (found.kind === "not_found") errors.push(err("QUOTE_NOT_FOUND", `${judgment.record_id}.${entry.kp_id}`));
-      if (found.kind === "ambiguous") errors.push(err("QUOTE_AMBIGUOUS", `${judgment.record_id}.${entry.kp_id}`));
-    }
-    // F5：原文 → 记录方向：没被引用的句子都要给结论
-    const sources = new Map<string, string>();
-    for (const keyPoint of keyPoints) if (keyPoint.cite !== null) if (!sources.has(keyPoint.cite.source_id)) {
-      const source = store.readSources().find((candidate) => candidate.source_id === keyPoint.cite?.source_id);
-      if (source !== undefined) sources.set(keyPoint.cite.source_id, source.text);
-    }
-    for (const [sourceId, text] of sources) {
-      const sentences = splitSentences(text);
-      const cited = new Set<number>();
-      for (const keyPoint of keyPoints) {
-        if (keyPoint.cite === null || keyPoint.cite.source_id !== sourceId) continue;
-        const quote = keyPoint.cite.quote;
-        sentences.forEach((sentence, index) => {
-          if (sentence.includes(quote)) cited.add(index);
-        });
-      }
-      const expected = sentences.map((_, index) => index + 1).filter((no) => !cited.has(no - 1));
-      const provided = new Set(judgment.uncited.map((entry) => entry.sentence_no));
-      const missing = expected.filter((no) => !provided.has(no));
-      if (missing.length > 0) errors.push(err("AUDIT_INCOMPLETE", judgment.record_id, { source_id: sourceId, missing_sentences: missing }));
-    }
+/** review submit：交回这一块的判断和改动；可同时取下一块。 */
+export function submit(store: Store, raw: unknown, actor: string, budgetChars = 20_000): SubmitResult {
+  const parsed = ReviewSubmitSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return failure([err("FORMAT_INVALID", issue?.path.join(".") ?? "request", { detail: issue?.message ?? "结构不对" })]);
   }
-  if (errors.length > 0) return { ok: false, errors, accepted: [], proposals: [] };
+  const input = parsed.data;
+  const run = getRun(store, input.run_id);
+  if (run === null || run.finished_seq !== null) return failure([err("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })]);
+  const readVersions = new Map<string, number>();
+  for (const token of input.tokens) {
+    const reads = store.tokenReads(token);
+    if (reads === null) return failure([err("NOT_READ", "tokens", { token })]);
+    for (const read of reads) readVersions.set(read.record_id, read.semantic_version);
+  }
+  const errors: ErrorDetail[] = [];
+  input.judgments.forEach((judgment, index) => errors.push(...checkJudgment(store, JudgmentInputSchema.parse(judgment), readVersions, actor, index)));
+  const at = AT();
+  const proposals = submitProposals({ store, runId: input.run_id, tokenReads: readVersions, actor, proposals: input.proposals, at });
+  errors.push(...proposals.errors);
+  if (errors.length > 0) return failure(errors);
 
-  const events: NewEvent[] = input.judgments.map((judgment) => ({
+  const judgmentEvents: NewEvent[] = input.judgments.map((judgment) => ({
     type: "judgment_recorded",
-    actor: `agent:${input.model}`,
-    at: AT(),
+    actor,
+    at,
     payload: {
       record_id: judgment.record_id,
       content_version: judgment.content_version,
-      run_id: runId,
+      run_id: input.run_id,
       verdict: judgment.verdict,
       key_points: judgment.key_points.map((entry) => ({ kp_id: entry.kp_id, cite: entry.cite, verdict: entry.verdict })),
       uncited: judgment.uncited,
       note: judgment.note ?? "",
     },
   }));
-  for (const proposal of input.proposals ?? []) {
-    events.push({
-      type: "proposal_submitted",
-      actor: `agent:${input.model}`,
-      at: AT(),
-      payload: {
-        proposal_id: proposal.proposal_id,
-        run_id: runId,
-        target: proposal.target,
-        event: proposal.event,
-        base_versions: proposal.base_versions,
-        summary: proposal.summary,
-        reason: proposal.reason,
-        cites: proposal.cites,
-      },
-    });
-  }
-  store.appendEvents(events);
-  return {
+  store.appendEvents([...judgmentEvents, ...proposals.events], {
+    extraWrites: () => {
+      // 判断读的是那条记录的当前版本，改的是它的可信状态：撤回时它要跟着那条记录走（G18）
+      const last = store.eventCount();
+      const first = last - judgmentEvents.length - proposals.events.length + 1;
+      judgmentEvents.forEach((event, index) => {
+        const recordId = String((event.payload as unknown as Record<string, unknown>)["record_id"] ?? "");
+        store.saveRwset(first + index, readKeys([recordId], []), [recordId]);
+      });
+    },
+  });
+  const result: SubmitResult = {
     ok: true,
     errors: [],
+    warnings: proposals.warnings,
     accepted: input.judgments.map((judgment) => judgment.record_id),
-    proposals: (input.proposals ?? []).map((proposal) => proposal.proposal_id),
+    proposals: proposals.proposalIds,
   };
+  return input.next ? { ...result, next: next(store, input.run_id, budgetChars) } : result;
 }
 
 export interface StatusResult {
@@ -513,28 +565,20 @@ export interface StatusResult {
 
 export function status(store: Store, runId: string): StatusResult {
   const run = getRun(store, runId);
-  if (run === null) throw new Error("复核不存在");
-  const scope = run.scope === "全库" ? "全库" : (JSON.parse(run.scope) as string[]);
-  const list = checklist(store, scope);
-  const checked = checkedSet(store, runId);
-  return {
-    run_id: runId,
-    checked: list.filter((recordId) => checked.has(recordId)).length,
-    total: list.length,
-    remaining: list.filter((recordId) => !checked.has(recordId)),
-    finished: run.finished_seq !== null,
-  };
+  if (run === null) return { run_id: runId, checked: 0, total: 0, remaining: [], finished: false };
+  const list = checklist(store, scopeOf(run));
+  const remaining = list.filter((recordId) => !isChecked(store, recordId));
+  return { run_id: runId, checked: list.length - remaining.length, total: list.length, remaining, finished: run.finished_seq !== null };
 }
 
-export type FinishResult =
-  | { readonly ok: true; readonly run_id: string }
-  | { readonly ok: false; readonly errors: readonly ErrorDetail[] };
+export type FinishResult = { readonly ok: true; readonly run_id: string } | { readonly ok: false; readonly errors: readonly ErrorDetail[] };
 
+/** review finish：还有没查过的有效记录就拒绝结束，并列出剩下哪些（F12）。 */
 export function finish(store: Store, runId: string): FinishResult {
+  const run = getRun(store, runId);
+  if (run === null || run.finished_seq !== null) return { ok: false, errors: [err("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
   const current = status(store, runId);
-  if (current.remaining.length > 0) {
-    return { ok: false, errors: [err("REVIEW_INCOMPLETE", runId, { remaining: current.remaining })] };
-  }
+  if (current.remaining.length > 0) return { ok: false, errors: [err("REVIEW_INCOMPLETE", runId, { remaining: current.remaining })] };
   store.db.query("UPDATE review_runs SET finished_seq = ? WHERE run_id = ?").run(store.eventCount(), runId);
   return { ok: true, run_id: runId };
 }

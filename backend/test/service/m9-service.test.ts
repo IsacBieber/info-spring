@@ -9,6 +9,7 @@ import { baseScenario, SOURCE_TEXT } from "../fixtures/scenario";
 import { openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T13:00:00+08:00";
+process.env["SPRING_MODEL"] = "script";
 
 describe("M9 入口与服务", () => {
   test("T-70 只有一个服务；停掉后 stale lock 会被清掉", () => {
@@ -48,14 +49,16 @@ describe("M9 入口与服务", () => {
     const { store, cleanup } = openTempStore();
     try {
       const connection = new McpConnection(store);
+      // Agent 接入第 3 节：trees / path 第一次被调用时附接续场景的做法
       const first = connection.callTool("trees");
       expect(first.ok).toBe(true);
-      expect(first.guide?.scene).toBe("开始");
+      expect(first.guide?.scene).toBe("接续");
       expect(first.guide?.first_time).toBe(true);
-      expect(first.guide?.text).toContain("开始场景");
+      expect(first.guide?.text).toContain("接续场景的做法");
       const second = connection.callTool("trees");
       expect(second.guide?.first_time).toBe(false);
-      expect(second.guide?.text).not.toContain("开始场景");
+      expect(second.guide?.text).not.toContain("接续场景的做法】");
+      expect(second.guide?.text).toContain("guide");
       const fresh = new McpConnection(store);
       expect(fresh.callTool("trees").guide?.first_time).toBe(true);
     } finally {
@@ -83,7 +86,6 @@ describe("M9 入口与服务", () => {
           key_points: [{ text: "脚本结论", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
           detail: "脚本详细内容。",
         }],
-        actor: "agent:script",
       };
       const committed = connection.callTool("commit", commitInput);
       expect(committed.ok).toBe(true);
@@ -91,6 +93,9 @@ describe("M9 入口与服务", () => {
       expect(started.ok).toBe(true);
       const runId = (started.result as { run?: { run_id?: string } } | undefined)?.run?.run_id ?? "";
       expect(connection.callTool("review_next", { run_id: runId, budget: 100_000 }).ok).toBe(true);
+      // B12：复核会话不能直接提交内容改动
+      const blocked = connection.callTool("commit", commitInput);
+      expect((blocked.errors as Array<{ code: string }>).map((item) => item.code)).toEqual(["REVIEW_SESSION_CANNOT_COMMIT"]);
       expect(connection.callTool("review_status", { run_id: runId }).ok).toBe(true);
     } finally {
       cleanup();

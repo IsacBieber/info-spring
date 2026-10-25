@@ -6,6 +6,7 @@ import { baseScenario } from "../fixtures/scenario";
 import { openTempStore } from "../store/helpers";
 
 const AT = "2026-10-26T16:00:00+08:00";
+process.env["SPRING_MODEL"] = "reviewer";
 
 describe("M13 T-99（可自动化部分）", () => {
   test("工具清单完整：15 个工具、描述非空", () => {

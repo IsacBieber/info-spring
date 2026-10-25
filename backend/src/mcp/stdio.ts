@@ -7,6 +7,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Store } from "../store/store";
 import { McpConnection } from "./server";
+import { toolInputSchema } from "./schemas";
 import { SERVER_INSTRUCTIONS, TOOLS } from "./tools";
 
 export function buildServer(store: Store): Server {
@@ -19,7 +20,7 @@ export function buildServer(store: Store): Server {
     tools: TOOLS.map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: { type: "object" as const, properties: {}, additionalProperties: true },
+      inputSchema: { type: "object" as const, ...toolInputSchema(tool.name) },
     })),
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {

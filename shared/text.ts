@@ -77,6 +77,27 @@ export function splitSentences(text: string): string[] {
     .filter((sentence) => sentence.length > 0);
 }
 
+/** 切句并给出每句在原文里的位置（UTF-16 下标，与 findQuote 的 originalStart/End 一致）；切法同 splitSentences。 */
+export function sentenceSpans(text: string): Array<{ text: string; start: number; end: number }> {
+  const spans: Array<{ text: string; start: number; end: number }> = [];
+  const pattern = new RegExp(SENTENCE_END_PATTERN.source, "gu");
+  let from = 0;
+  const push = (start: number, end: number): void => {
+    const raw = text.slice(start, end);
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return;
+    const lead = raw.length - raw.trimStart().length;
+    spans.push({ text: trimmed, start: start + lead, end: start + lead + trimmed.length });
+  };
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    push(from, index);
+    from = index + match[0].length;
+  }
+  push(from, text.length);
+  return spans;
+}
+
 /**
  * 是不是“一句话”：去掉首尾空白后，句末标点只出现在最后一个字符或不出现（规则总表 2.4）。
  * 空串按“不出现句末标点”算一句话；是否允许为空由 C1 另行检查。

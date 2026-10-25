@@ -151,6 +151,33 @@ export class Store {
     return row.count;
   }
 
+  /** 某几种类型的事件（按序号）。includeVoided 为 false 时跳过已作废的。 */
+  readEventsOfType(type: EventType | readonly EventType[], options: { afterSeq?: number; includeVoided?: boolean } = {}): StoredEvent[] {
+    const types = Array.isArray(type) ? type : [type];
+    const placeholders = types.map(() => "?").join(", ");
+    const voidedFilter = options.includeVoided === false ? " AND seq NOT IN (SELECT seq FROM voided)" : "";
+    const rows = this.db
+      .query(`SELECT seq, id, type, actor, call_id, via, ts, payload FROM events WHERE type IN (${placeholders}) AND seq > ?${voidedFilter} ORDER BY seq`)
+      .all(...types, options.afterSeq ?? 0) as Array<{
+      seq: number; id: string; type: string; actor: string; call_id: string | null; via: string | null; ts: string; payload: string;
+    }>;
+    return rows.map((row) => ({
+      seq: row.seq,
+      id: row.id,
+      type: row.type as EventType,
+      actor: row.actor,
+      call_id: row.call_id,
+      via: row.via,
+      at: row.ts,
+      payload: JSON.parse(row.payload) as Record<string, unknown>,
+    }));
+  }
+
+  /** 已作废的事件序号（G18 回滚）。 */
+  voidedSeqs(): Set<number> {
+    return new Set((this.db.query("SELECT seq FROM voided").all() as Array<{ seq: number }>).map((row) => row.seq));
+  }
+
   readEvents(afterSeq = 0): StoredEvent[] {
     const rows = this.db
       .query(
@@ -555,6 +582,10 @@ export class Store {
           indexDoc(this.db, "record", String(row["record_id"] ?? ""), `${String(row["title"] ?? "")} ${String(row["purpose"] ?? "")} ${keyPoints} ${String(row["detail"] ?? "")}`);
         }
         for (const source of this.readSources()) indexDoc(this.db, "source", source.source_id, source.text);
+        // 笔记表不在派生表重建范围内（笔记事件不会被回滚），但搜索索引整张清掉了，要把笔记也灌回去
+        for (const row of this.db.query("SELECT note_id, title, blocks FROM d_notes").all() as TableRow[]) {
+          indexDoc(this.db, "note", String(row["note_id"] ?? ""), `${String(row["title"] ?? "")} ${notePlainText(String(row["blocks"] ?? "[]"))}`);
+        }
       });
       run();
     } finally {
@@ -666,6 +697,17 @@ export class Store {
       const id = `rel${this.nextCounter("seq.relation")}`;
       const used = this.db
         .query("SELECT 1 FROM events WHERE type = 'relation_added' AND json_extract(payload, '$.relation_id') = ? LIMIT 1")
+        .get(id);
+      if (used === null) return id;
+    }
+  }
+
+  /** 复核改动编号（程序分配，G1）。 */
+  nextProposalId(): string {
+    for (;;) {
+      const id = `p${this.nextCounter("seq.proposal")}`;
+      const used = this.db
+        .query("SELECT 1 FROM events WHERE type = 'proposal_submitted' AND json_extract(payload, '$.proposal_id') = ? LIMIT 1")
         .get(id);
       if (used === null) return id;
     }

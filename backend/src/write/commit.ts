@@ -21,6 +21,8 @@ export interface CommitOptions {
   /** 执行者：`user` 或 `agent:<模型名>`。 */
   readonly actor: string;
   readonly at: string;
+  /** 这次调用的编号（事件记下它来自哪次调用：回执、首页最近归档、撤回清单用）。 */
+  readonly callId?: string;
 }
 
 function formatInvalid(at: string, detail: string): ErrorDetail {
@@ -57,7 +59,7 @@ function materializeQuestions(
 }
 
 /** 把（未被跳过的）op 变成事件。 */
-function eventsFromPlans(
+export function eventsFromPlans(
   resolved: ResolvedRequest,
   store: Store,
   options: CommitOptions,
@@ -65,7 +67,7 @@ function eventsFromPlans(
   answersByOp: ReadonlyMap<number, string>,
 ): { events: NewEvent[]; changed: string[] } {
   const events: NewEvent[] = [];
-  const base = { actor: options.actor, at: options.at };
+  const base = { actor: options.actor, at: options.at, ...(options.callId === undefined ? {} : { callId: options.callId }) };
 
   for (const source of resolved.sourcePlans) {
     const exists = store.readSources().some((row) => row.source_id === source.id);
@@ -331,7 +333,7 @@ export function commit(store: Store, rawRequest: unknown, options: CommitOptions
   }
 
   const skipped = new Set(checks.skippedOpIndexes);
-  const { events, changed } = eventsFromPlans(resolved, store, options, skipped, checks.answersByOp);
+  const { events, changed } = eventsFromPlans(resolved, store, { ...options, callId }, skipped, checks.answersByOp);
   const created = Object.fromEntries(resolved.createdByTemp) as Record<string, string>;
 
   // H3：与新内容引了重叠原文的全部记录，加检索最相关的 3 条（写入前算，排除本批改到的记录）
