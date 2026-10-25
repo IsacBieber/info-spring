@@ -83,11 +83,14 @@ export class WebServer {
 
     if (path.startsWith("/api/op") && request.method === "POST") {
       const header = request.headers.get("x-spring-token") ?? "";
-      if (header !== this.token()) return this.json({ ok: false, errors: [{ code: "FORMAT_INVALID" }] }, 403);
+      if (header !== this.token()) return this.json({ ok: false, errors: [{ code: "FORMAT_INVALID", reason: "口令不对" }] }, 403);
+      // 来源校验（操作与接口第 6 节）：防止你开着的别的网页偷偷往库里写
+      const origin = request.headers.get("origin");
+      if (origin !== null && origin !== url.origin) return this.json({ ok: false, errors: [{ code: "FORMAT_INVALID", reason: "来源不对" }] }, 403);
       const payload = (await request.json()) as { op?: unknown; input?: unknown };
       const op = String(payload.op ?? "");
       // 网页不能改记录（4.3）：只允许评审决定与回滚
-      if (op !== "decide" && op !== "undo") {
+      if (op !== "decide" && op !== "undo" && op !== "accept_group") {
         return this.json({ ok: false, errors: [{ code: "FORMAT_INVALID", reason: "网页不能改记录" }] }, 403);
       }
       const result = dispatch(this.store, op, (payload.input as Record<string, unknown> | undefined) ?? {}, at, "web");
@@ -113,7 +116,8 @@ export class WebServer {
       return this.json(dispatch(this.store, "read", { ids }, at, "web"));
     }
     if (path === "/api/notes") return this.json(dispatch(this.store, "note", {}, at, "web"));
-    if (path === "/api/queue") return this.json(dispatch(this.store, "queue", {}, at, "web"));
+    // 评审页看的是全部改动（含已处理的）和复核时间线
+    if (path === "/api/queue") return this.json(dispatch(this.store, "review_queue", {}, at, "web"));
     if (path === "/api/timeline") return this.json(dispatch(this.store, "timeline", {}, at, "web"));
     if (path === "/api/health") return this.json({ ok: true });
 
