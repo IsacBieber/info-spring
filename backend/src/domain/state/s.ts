@@ -550,6 +550,8 @@ export function markReviewTodo(ctx: ProjectionContext, event: StoredEvent): void
     const effects = effectsForCell(row, direction, event, relationTypeOf(ctx, event));
     if (!effects.includes("查")) continue;
     for (const recordId of resolveDirectionRecords(ctx, event, direction)) {
+      // 待复核只标有效记录：被取代的记录只读、不再复核（F1）
+      if (!isRecordValid(ctx, recordId)) continue;
       const existing = getRowByPk(ctx, S4, { record_id: recordId });
       putRow(ctx, S4, {
         record_id: recordId,

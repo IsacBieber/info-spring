@@ -22,7 +22,9 @@ interface OraRecord {
   lastSeq: number;
   hasRootState: boolean;
   basis: string[];
-  citedSources: string[];
+  /** 当前每条关键结论引的原文（引用者方向按“当前引着这份原文”算）。 */
+  keyCites: Map<string, string | null>;
+  readonly citedSources: string[];
 }
 
 interface OraRelation {
@@ -74,7 +76,10 @@ export function computeStateOracle(
         lastSeq: seq,
         hasRootState: false,
         basis: [],
-        citedSources: [],
+        keyCites: new Map(),
+        get citedSources(): string[] {
+          return [...new Set([...this.keyCites.values()].filter((source): source is string => source !== null))];
+        },
       };
       records.set(id, record);
     }
@@ -107,10 +112,9 @@ export function computeStateOracle(
         if (Array.isArray(keyPoints)) {
           for (const keyPoint of keyPoints) {
             if (typeof keyPoint !== "object" || keyPoint === null) continue;
-            const cite = (keyPoint as { cite?: { source_id?: unknown } }).cite;
-            if (cite !== undefined && cite !== null && typeof cite.source_id === "string") {
-              record.citedSources.push(cite.source_id);
-            }
+            const cite = (keyPoint as { kp_id?: unknown; cite?: { source_id?: unknown } }).cite;
+            const kpId = String((keyPoint as { kp_id?: unknown }).kp_id ?? "");
+            record.keyCites.set(kpId, cite !== undefined && cite !== null && typeof cite.source_id === "string" ? cite.source_id : null);
           }
         }
         const rootState = payload["root_state"];
@@ -133,6 +137,25 @@ export function computeStateOracle(
         const record = ensureRecord(recordId, event.actor, seq);
         record.contentVersion += 1;
         record.contentAuthor = event.actor;
+        if (event.type === "content_revised") {
+          // 按定义维护“当前每条结论引的原文”：改结论可以换引文，加、删结论也会改变引了哪些原文
+          const aspect = String(payload["aspect"] ?? "");
+          const value = payload["value"];
+          const citeOf = (raw: unknown): string | null | undefined => {
+            if (raw === null || typeof raw !== "object") return undefined;
+            const cite = (raw as { cite?: { source_id?: unknown } }).cite;
+            return cite !== undefined && cite !== null && typeof cite.source_id === "string" ? cite.source_id : undefined;
+          };
+          if (aspect.startsWith("key:")) {
+            const next = citeOf(value);
+            if (next !== undefined) record.keyCites.set(aspect.slice(4), next);
+          } else if (aspect === "key_add") {
+            const kpId = (value as { kp_id?: unknown } | null)?.kp_id;
+            record.keyCites.set(typeof kpId === "string" ? kpId : `k${record.keyCites.size + 1}`, citeOf(value) ?? null);
+          } else if (aspect.startsWith("key_remove:")) {
+            record.keyCites.delete(aspect.slice("key_remove:".length));
+          }
+        }
         record.checked = event.via === null ? 0 : 1;
         record.lastSeq = seq;
         if (event.type === "root_state_updated") {
@@ -182,6 +205,14 @@ export function computeStateOracle(
         if (newId !== null) {
           ensureRecord(newId, event.actor, seq);
           touch(newId, seq);
+        }
+        // E8“与它相关的最近一次事件”：取代事件写明了每个子节点的去向，子节点也算被它触及
+        const children = payload["children"];
+        if (Array.isArray(children)) {
+          for (const child of children) {
+            const childId = (child as { child_id?: unknown } | null)?.child_id;
+            if (typeof childId === "string") touch(childId, seq);
+          }
         }
         break;
       }
@@ -271,7 +302,8 @@ export function computeStateOracle(
             );
           }
         }
-        for (const target of targets) lastChecked.set(target, seq);
+        // 待复核只标有效记录：被取代的记录只读、不再复核（F1），标了也没有意义
+        for (const target of targets) if (records.get(target)?.valid === true) lastChecked.set(target, seq);
       }
     }  }
 
