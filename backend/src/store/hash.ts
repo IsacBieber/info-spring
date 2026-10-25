@@ -20,6 +20,11 @@ export interface TableMeta {
   readonly name: string;
   readonly columns: readonly string[];
   readonly pkColumns: readonly string[];
+  /**
+   * 参与摘要的列（默认全部）。依据树的“依据父节点”只是维护用的指针：增量维护和全量重放
+   * 都对，但可能指向不同的父节点（4.2），所以不进摘要；“有没有依据”才是派生值本身。
+   */
+  readonly hashColumns?: readonly string[];
 }
 
 /** 表的一行（列名 → 值）。 */
@@ -38,7 +43,7 @@ function sha256Hex(input: string): string {
 
 /** 按元信息的列顺序把一行取成值数组。 */
 export function rowValues(meta: TableMeta, row: TableRow): SqlValue[] {
-  return meta.columns.map((column) => row[column] ?? null);
+  return (meta.hashColumns ?? meta.columns).map((column) => row[column] ?? null);
 }
 
 /** 一行内容的哈希：sha256(列顺序固定的 JSON) mod p。 */

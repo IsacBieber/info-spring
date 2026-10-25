@@ -47,6 +47,7 @@ export const S3: TableMeta = {
   name: "d_s3_evidence",
   columns: ["record_id", "has_evidence", "evidence_parent"],
   pkColumns: ["record_id"],
+  hashColumns: ["record_id", "has_evidence"],
 };
 
 export const S4: TableMeta = {
@@ -448,6 +449,72 @@ export function recomputeEvidence(ctx: ProjectionContext): void {
   }
 }
 
+/**
+ * S3 的局部更新（事件与派生值 4.2）：只动“可能受影响”的部分。
+ *
+ * 1. 受影响区 R = 本次状态变了的记录（自身、矛盾计数变了的、起点变了的、有效性变了的），
+ *    加上它们在依据树里的全部后代（这些记录的依据都经过它们）。R 以外的记录，依据路径不经过任何变化，原样保留。
+ * 2. 先把 R 当作“未知”，再从入口重建：R 里的起点；R 里有一条来自 R 外、有依据且来源可用的支持边的记录。
+ * 3. 从这些记录沿“来源可用”的支持边往外搜：搜到 R 里的未知记录，或 R 外原本没有依据的记录（新加的边、
+ *    刚变成可用的来源会让它们第一次有依据），就给依据并继续搜。R 里没被搜到的，没有依据。
+ * 结果与“从全部起点做一次全局搜索”的“有没有依据”完全一致（T-20 逐条对参考实现）；依据父节点可能不同，
+ * 它只是维护用的指针，不进摘要。
+ */
+export function updateEvidence(ctx: ProjectionContext, changed: ReadonlySet<string>): void {
+  const db = ctx.db;
+  const childQuery = db.query("SELECT record_id FROM d_s3_evidence WHERE evidence_parent = ? AND has_evidence = 1");
+  const affected = new Set<string>();
+  const stack = [...changed].filter((id) => id.length > 0);
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (id === undefined || affected.has(id)) continue;
+    affected.add(id);
+    for (const row of childQuery.all(id) as Array<{ record_id: string }>) stack.push(row.record_id);
+  }
+  if (affected.size === 0) return;
+  const startQuery = db.query("SELECT is_start FROM d_s2_startpoints WHERE record_id = ?");
+  const evidenceQuery = db.query("SELECT has_evidence FROM d_s3_evidence WHERE record_id = ?");
+  const incomingQuery = db.query("SELECT from_id FROM d_p7_relations WHERE type = '支持' AND to_id = ? ORDER BY from_id");
+  const outgoingQuery = db.query("SELECT to_id FROM d_p7_relations WHERE type = '支持' AND from_id = ? ORDER BY to_id");
+  const usable = (id: string): boolean => isRecordValid(ctx, id) && getContradictionCount(ctx, id) === 0;
+  const hadEvidence = (id: string): boolean => Number((evidenceQuery.get(id) as { has_evidence: number } | null)?.has_evidence ?? 0) === 1;
+  const evidence = new Map<string, string | null>();
+  const queue: string[] = [];
+  for (const id of [...affected].sort()) {
+    if (Number((startQuery.get(id) as { is_start: number } | null)?.is_start ?? 0) === 1) {
+      evidence.set(id, null);
+      queue.push(id);
+      continue;
+    }
+    for (const row of incomingQuery.all(id) as Array<{ from_id: string }>) {
+      if (!affected.has(row.from_id) && hadEvidence(row.from_id) && usable(row.from_id)) {
+        evidence.set(id, row.from_id);
+        queue.push(id);
+        break;
+      }
+    }
+  }
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const source = queue[cursor];
+    if (source === undefined || !usable(source)) continue;
+    for (const row of outgoingQuery.all(source) as Array<{ to_id: string }>) {
+      const target = row.to_id;
+      if (evidence.has(target)) continue;
+      if (!affected.has(target) && hadEvidence(target)) continue;
+      evidence.set(target, source);
+      queue.push(target);
+    }
+  }
+  for (const id of new Set([...affected, ...evidence.keys()])) {
+    if (getRowByPk(ctx, P1, { record_id: id }) === null) continue;
+    const existing = getRowByPk(ctx, S3, { record_id: id });
+    const nextHas = evidence.has(id) ? 1 : 0;
+    const nextParent = evidence.get(id) ?? null;
+    if (existing !== null && numberValue(existing, "has_evidence") === nextHas && stringValue(existing, "evidence_parent") === nextParent) continue;
+    putRow(ctx, S3, { record_id: id, has_evidence: nextHas, evidence_parent: nextParent });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // S6：最近活动时间
 // ---------------------------------------------------------------------------
@@ -614,8 +681,8 @@ export function applyState(ctx: ProjectionContext, event: StoredEvent): void {
   // S4
   markReviewTodo(ctx, event);
 
-  // S3
-  recomputeEvidence(ctx);
+  // S3：只重算受影响的部分（4.2）
+  updateEvidence(ctx, new Set([...eventRecords(ctx, event), ...s1Affected]));
 
   // S6
   for (const recordId of eventTouchedRecords(ctx, event)) touchActivity(ctx, recordId, event.seq);
@@ -624,7 +691,37 @@ export function applyState(ctx: ProjectionContext, event: StoredEvent): void {
     event.type === "record_moved" ||
     event.type === "record_superseded"
   ) {
-    recomputeTreeActivity(ctx);
+    recomputeTreeActivityFor(ctx, rootsTouched(ctx, event));
+  }
+}
+
+/** 这条事件可能改了哪些树的成员：本批 P5 改动里出现过的新旧根，加上事件里记录现在所在的根。 */
+function rootsTouched(ctx: ProjectionContext, event: StoredEvent): Set<string> {
+  const roots = new Set<string>();
+  for (const op of ctx.hashOps) {
+    if (op.meta.name !== P5.name) continue;
+    for (const row of [op.oldRow, op.newRow]) {
+      const root = row?.["root_id"];
+      if (typeof root === "string") roots.add(root);
+    }
+  }
+  for (const recordId of eventTouchedRecords(ctx, event)) {
+    const root = stringValue(getRowByPk(ctx, P5, { record_id: recordId }), "root_id");
+    if (root !== null) roots.add(root);
+  }
+  return roots;
+}
+
+/** 只重算给定几棵树的最近活动；没有成员的树的行删掉。 */
+function recomputeTreeActivityFor(ctx: ProjectionContext, roots: ReadonlySet<string>): void {
+  const maxQuery = ctx.db.query(
+    "SELECT MAX(a.last_seq) AS last_seq FROM d_p5_roots p JOIN d_s6_activity a ON a.record_id = p.record_id WHERE p.root_id = ?",
+  );
+  for (const root of roots) {
+    const row = maxQuery.get(root) as { last_seq: number | null } | null;
+    const last = row?.last_seq ?? null;
+    if (last === null) deleteRows(ctx, S6_TREE, "root_id = ?", [root]);
+    else putRow(ctx, S6_TREE, { root_id: root, last_seq: last });
   }
 }
 
