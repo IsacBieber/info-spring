@@ -1,0 +1,188 @@
+-- Info Spring 库结构（实现方案 4.2）。
+-- 只追加的表都有触发器；派生表（d_*）在写入事务里由程序增量维护。
+-- schema_version 存在 kv 里（M2 只有 1；以后的迁移在 store.ts 里按编号做）。
+
+PRAGMA user_version = 1;
+
+-- 结构版本与其它程序内部的键值
+CREATE TABLE IF NOT EXISTS kv (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- 账本：事件只追加（A1）
+CREATE TABLE IF NOT EXISTS events (
+  seq     INTEGER PRIMARY KEY,          -- 程序分配，等于“第几笔账”
+  id      TEXT NOT NULL UNIQUE,         -- 程序分配的事件编号
+  type    TEXT NOT NULL,
+  actor   TEXT NOT NULL,                -- user 或 agent:<模型名>
+  call_id TEXT,
+  via     TEXT,                         -- 评审接受后写入时记来源改动编号
+  ts      TEXT NOT NULL,                -- 时间（只供显示，不参与任何判断）
+  payload TEXT NOT NULL                 -- JSON
+);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+
+CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
+BEGIN SELECT RAISE(ABORT, 'events 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
+BEGIN SELECT RAISE(ABORT, 'events 只追加：不许 DELETE'); END;
+
+-- 被回滚作废的事件（A1、矩阵“撤回就是回滚”）
+CREATE TABLE IF NOT EXISTS voided (
+  seq       INTEGER PRIMARY KEY,
+  voided_by INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS voided_no_update BEFORE UPDATE ON voided
+BEGIN SELECT RAISE(ABORT, 'voided 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS voided_no_delete BEFORE DELETE ON voided
+BEGIN SELECT RAISE(ABORT, 'voided 只追加：不许 DELETE'); END;
+
+-- 原文（A2：按内容哈希存，只追加）
+CREATE TABLE IF NOT EXISTS sources (
+  source_id          TEXT PRIMARY KEY,  -- 内容哈希
+  kind               TEXT NOT NULL,     -- 会话 / 文件 / 网址 / 手动
+  locator            TEXT NOT NULL,
+  text               TEXT NOT NULL,
+  previous_source_id TEXT               -- 若是某份原文的新版
+);
+CREATE TRIGGER IF NOT EXISTS sources_no_update BEFORE UPDATE ON sources
+BEGIN SELECT RAISE(ABORT, 'sources 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS sources_no_delete BEFORE DELETE ON sources
+BEGIN SELECT RAISE(ABORT, 'sources 只追加：不许 DELETE'); END;
+
+-- 调用记录（H1：每次写入调用都留一笔；被拒的调用也留）
+CREATE TABLE IF NOT EXISTS calls (
+  call_id     TEXT PRIMARY KEY,
+  ts          TEXT NOT NULL,
+  entry       TEXT NOT NULL,            -- mcp / cli / web
+  op          TEXT NOT NULL,            -- commit / review_submit / ...
+  ok          INTEGER NOT NULL,
+  code        TEXT,                     -- 错误码
+  question_id TEXT,
+  fingerprint TEXT,                     -- 问人时的操作指纹（D7）
+  attempts    INTEGER NOT NULL DEFAULT 1
+);
+CREATE TRIGGER IF NOT EXISTS calls_no_update BEFORE UPDATE ON calls
+BEGIN SELECT RAISE(ABORT, 'calls 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS calls_no_delete BEFORE DELETE ON calls
+BEGIN SELECT RAISE(ABORT, 'calls 只追加：不许 DELETE'); END;
+
+-- 读取令牌（B4/B5 的输入；不是库里发生的事）
+CREATE TABLE IF NOT EXISTS tokens (
+  token TEXT PRIMARY KEY,
+  ts    TEXT NOT NULL,
+  reads TEXT NOT NULL                   -- JSON：[{record_id, semantic_version}]
+);
+CREATE TRIGGER IF NOT EXISTS tokens_no_update BEFORE UPDATE ON tokens
+BEGIN SELECT RAISE(ABORT, 'tokens 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS tokens_no_delete BEFORE DELETE ON tokens
+BEGIN SELECT RAISE(ABORT, 'tokens 只追加：不许 DELETE'); END;
+
+-- 每次成功写入的读集与写集（G18 回滚用）
+CREATE TABLE IF NOT EXISTS rwsets (
+  seq    INTEGER PRIMARY KEY,
+  reads  TEXT NOT NULL,                 -- JSON
+  writes TEXT NOT NULL                  -- JSON
+);
+CREATE TRIGGER IF NOT EXISTS rwsets_no_update BEFORE UPDATE ON rwsets
+BEGIN SELECT RAISE(ABORT, 'rwsets 只追加：不许 UPDATE'); END;
+CREATE TRIGGER IF NOT EXISTS rwsets_no_delete BEFORE DELETE ON rwsets
+BEGIN SELECT RAISE(ABORT, 'rwsets 只追加：不许 DELETE'); END;
+
+-- ---------------------------------------------------------------------------
+-- 基础投影 P1–P9（存；写入事务里增量维护：事件与派生值 3.2）
+-- ---------------------------------------------------------------------------
+
+-- P1 记录的当前内容
+CREATE TABLE IF NOT EXISTS d_p1_records (
+  record_id TEXT PRIMARY KEY,
+  title     TEXT NOT NULL,
+  purpose   TEXT NOT NULL,
+  key_points TEXT NOT NULL,             -- JSON [{kp_id, text, cite?}]
+  detail    TEXT NOT NULL,
+  goal      TEXT,                       -- 根的现状（非根为 NULL）
+  progress  TEXT,
+  basis     TEXT,                       -- JSON [{record_id, semantic_version}]
+  parent_id TEXT,                       -- NULL = 没有父节点
+  is_root   INTEGER NOT NULL            -- 1 = 根（新建时无父节点且带根现状）
+);
+
+-- P2 三种版本号（语义、位置、内容；事件与派生值 2.3 定义）
+CREATE TABLE IF NOT EXISTS d_p2_versions (
+  record_id        TEXT PRIMARY KEY,
+  semantic_version INTEGER NOT NULL,
+  position_version INTEGER NOT NULL,
+  content_version  INTEGER NOT NULL
+);
+
+-- P3 每一处最后的作者
+CREATE TABLE IF NOT EXISTS d_p3_authors (
+  record_id TEXT NOT NULL,
+  aspect    TEXT NOT NULL,              -- title / purpose / detail / key:<kp_id> / goal / progress
+  author    TEXT NOT NULL,
+  PRIMARY KEY (record_id, aspect)
+);
+
+-- P4 子节点列表（按“加入父节点的 seq”排序）
+CREATE TABLE IF NOT EXISTS d_p4_children (
+  child_id  TEXT PRIMARY KEY,
+  parent_id TEXT,                       -- NULL = 没有父节点（不应当作子节点出现）
+  added_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_p4_parent ON d_p4_children(parent_id, added_seq);
+
+-- P5 所在的树 root_id（NULL = 走不到任何根：游离）
+CREATE TABLE IF NOT EXISTS d_p5_roots (
+  record_id TEXT PRIMARY KEY,
+  root_id   TEXT
+);
+
+-- P6 是否有效、被谁取代
+CREATE TABLE IF NOT EXISTS d_p6_valid (
+  record_id     TEXT PRIMARY KEY,
+  valid         INTEGER NOT NULL,
+  superseded_by TEXT
+);
+
+-- P7 当前关系
+CREATE TABLE IF NOT EXISTS d_p7_relations (
+  relation_id TEXT PRIMARY KEY,
+  type        TEXT NOT NULL,            -- 支持 / 矛盾 / 引用 / 相关
+  from_id     TEXT NOT NULL,            -- 矛盾、相关无方向，这里按编号排序后存
+  to_id       TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  cite        TEXT,                     -- JSON {source_id, quote}
+  added_seq   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_p7_from ON d_p7_relations(from_id);
+CREATE INDEX IF NOT EXISTS idx_p7_to ON d_p7_relations(to_id);
+
+-- P8 是否标为决定
+CREATE TABLE IF NOT EXISTS d_p8_decisions (
+  record_id TEXT PRIMARY KEY,
+  marked    INTEGER NOT NULL
+);
+
+-- P9 引文区间（每份原文一棵区间树；这里存成行，按 source_id 建索引）
+CREATE TABLE IF NOT EXISTS d_p9_quote_ranges (
+  id        TEXT PRIMARY KEY,           -- <record_id>:<kp_id>
+  source_id TEXT NOT NULL,
+  start     INTEGER NOT NULL,           -- 原文里的位置（码元下标）
+  end       INTEGER NOT NULL,
+  record_id TEXT NOT NULL,
+  kp_id     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_p9_source ON d_p9_quote_ranges(source_id, start);
+
+-- ---------------------------------------------------------------------------
+-- 派生表的摘要（4.4：多重集合加法哈希 + 每张表 256 个分桶）
+-- bucket = -1 是整张表的行数与摘要；0..255 是分桶。
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS d_hash (
+  table_name TEXT NOT NULL,
+  bucket     INTEGER NOT NULL,          -- -1 或 0..255
+  row_count  INTEGER NOT NULL,
+  digest     TEXT NOT NULL,             -- BigInt 的十六进制
+  PRIMARY KEY (table_name, bucket)
+);

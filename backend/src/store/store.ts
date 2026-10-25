@@ -1,0 +1,488 @@
+/**
+ * 存储层：建表、只追加触发器、写入事务、基础投影、摘要、全量重放（实现方案 4、M2）。
+ *
+ * 一次写入的顺序（事务里，要么全成要么全不成，A5）：
+ *   1. 写事件行（source_captured 同时把原文写进 sources）；
+ *   2. 套用基础投影 P1–P9；
+ *   3. 把投影产生的行变化折算进 d_hash；
+ *   4. 提交。
+ * 每一步之后可以挂 onStep 钩子（测试 T-11 用它逐步注入异常，验证回滚）。
+ */
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  EventType,
+  NewEvent,
+  SourceCapturedPayload,
+  StoredEvent,
+} from "../../../shared/schema/events";
+import { eventIdForSeq } from "../../../shared/schema/events";
+import { P_TABLES, applyProjection, type ProjectionContext } from "../domain/projections/p";
+import {
+  ProjectionHasher,
+  formatDigest,
+  parseDigest,
+  rowValues,
+  scanTableDigests,
+  type HashOp,
+  type SqlValue,
+  type TableMeta,
+  type TableRow,
+} from "./hash";
+
+const SCHEMA_PATH = join(import.meta.dir, "schema.sql");
+const SCHEMA_VERSION = "1";
+
+/** 写入事务里可以被测试注入异常的位置。 */
+export const APPEND_STEPS = ["insert-events", "apply-projections", "update-hashes"] as const;
+export type AppendStep = (typeof APPEND_STEPS)[number];
+
+export interface AppendOptions {
+  readonly onStep?: (step: AppendStep) => void;
+}
+
+export interface StoredSource {
+  readonly source_id: string;
+  readonly kind: string;
+  readonly locator: string;
+  readonly text: string;
+  readonly previous_source_id: string | null;
+}
+
+/** 一张派生表的摘要（十六进制文本，便于跨进程序列化比较）。 */
+export interface TableDigest {
+  readonly table: string;
+  readonly count: number;
+  readonly digest: string;
+}
+
+export interface BucketMismatch {
+  readonly table: string;
+  readonly bucket: number;
+  readonly diskDigest: string;
+  readonly replayDigest: string;
+  readonly differingKeys: readonly string[];
+}
+
+export interface VerifyReport {
+  readonly ok: boolean;
+  /** 增量维护的摘要 vs 直接扫描：不一致说明摘要维护本身有 bug 或有人改了派生表。 */
+  readonly hashMismatches: readonly BucketMismatch[];
+  /** 库里的派生表 vs 从头重放：不一致说明增量结果和定义直接算的不一样。 */
+  readonly replayMismatches: readonly BucketMismatch[];
+}
+
+function tableMeta(name: string): TableMeta {
+  const meta = P_TABLES.find((candidate) => candidate.name === name);
+  if (meta === undefined) throw new Error(`没有这张派生表：${name}`);
+  return meta;
+}
+
+function migrate(db: Database): void {
+  const hasKv = db
+    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'")
+    .get() as { name: string } | null;
+  if (hasKv === null) {
+    db.exec(readFileSync(SCHEMA_PATH, "utf8"));
+    db.query("INSERT INTO kv (key, value) VALUES ('schema_version', ?)").run(SCHEMA_VERSION);
+    return;
+  }
+  const version = db
+    .query("SELECT value FROM kv WHERE key = 'schema_version'")
+    .get() as { value: string } | null;
+  if (version === null || version.value !== SCHEMA_VERSION) {
+    throw new Error(`库的结构版本是 ${version?.value ?? "未知"}，程序需要 ${SCHEMA_VERSION}（升级迁移在 M11）`);
+  }
+}
+
+export class Store {
+  private readonly hasher: ProjectionHasher;
+
+  constructor(
+    readonly db: Database,
+    readonly path: string,
+  ) {
+    this.hasher = new ProjectionHasher(db, P_TABLES);
+  }
+
+  /** 打开（或新建）一个库。 */
+  static open(path: string): Store {
+    const db = new Database(path, { create: true });
+    db.exec("PRAGMA foreign_keys = ON;");
+    if (path !== ":memory:") {
+      db.exec("PRAGMA journal_mode = WAL;");
+      db.exec("PRAGMA synchronous = NORMAL;");
+    }
+    migrate(db);
+    return new Store(db, path);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // -------------------------------------------------------------------------
+  // 读
+  // -------------------------------------------------------------------------
+
+  /** 下一个事件序号。只在一个写入事务里调用（单写者）。 */
+  private nextSeq(): number {
+    const row = this.db.query("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM events").get() as {
+      next: number;
+    };
+    return row.next;
+  }
+
+  eventCount(): number {
+    const row = this.db.query("SELECT COUNT(*) AS count FROM events").get() as { count: number };
+    return row.count;
+  }
+
+  readEvents(afterSeq = 0): StoredEvent[] {
+    const rows = this.db
+      .query(
+        "SELECT seq, id, type, actor, call_id, via, ts, payload FROM events WHERE seq > ? ORDER BY seq",
+      )
+      .all(afterSeq) as Array<{
+      seq: number;
+      id: string;
+      type: string;
+      actor: string;
+      call_id: string | null;
+      via: string | null;
+      ts: string;
+      payload: string;
+    }>;
+    return rows.map((row) => ({
+      seq: row.seq,
+      id: row.id,
+      type: row.type as EventType,
+      actor: row.actor,
+      call_id: row.call_id,
+      via: row.via,
+      at: row.ts,
+      payload: JSON.parse(row.payload) as Record<string, unknown>,
+    }));
+  }
+
+  readSources(): StoredSource[] {
+    return this.db
+      .query(
+        "SELECT source_id, kind, locator, text, previous_source_id FROM sources ORDER BY source_id",
+      )
+      .all() as StoredSource[];
+  }
+
+  /** 一张派生表的（行数，摘要）——读 d_hash 里增量维护的值。 */
+  storedDigest(table: string): TableDigest {
+    const meta = tableMeta(table);
+    const total = this.hasher.total(meta);
+    return { table, count: total.count, digest: formatDigest(total.digest) };
+  }
+
+  /** 一张派生表某个分桶的摘要。 */
+  storedBucketDigest(table: string, bucket: number): TableDigest {
+    const meta = tableMeta(table);
+    const entry = this.hasher.bucket(meta, bucket);
+    return { table, count: entry.count, digest: formatDigest(entry.digest) };
+  }
+
+  /** 直接扫描派生表重算的摘要（与 storedDigest 对比可发现摘要维护 bug）。 */
+  scannedDigest(table: string): TableDigest {
+    const meta = tableMeta(table);
+    const scanned = scanTableDigests(this.db, meta);
+    return { table, count: scanned.total.count, digest: formatDigest(scanned.total.digest) };
+  }
+
+  /** 派生表的全部行（按行内容排序，方便逐行比较）。 */
+  dumpTables(): Record<string, TableRow[]> {
+    const dumped: Record<string, TableRow[]> = {};
+    for (const meta of P_TABLES) {
+      const rows = this.db.query(`SELECT * FROM ${meta.name}`).all() as TableRow[];
+      rows.sort((left, right) =>
+        JSON.stringify(rowValues(meta, left)).localeCompare(JSON.stringify(rowValues(meta, right))),
+      );
+      dumped[meta.name] = rows;
+    }
+    return dumped;
+  }
+
+  /** 这张表的一行（测试与校验用）。 */
+  getRow(table: string, where: string, params: readonly SqlValue[] = []): TableRow | null {
+    const meta = tableMeta(table);
+    const row = this.db.query(`SELECT * FROM ${meta.name} WHERE ${where}`).get(...params) as
+      | TableRow
+      | null;
+    return row ?? null;
+  }
+
+  // -------------------------------------------------------------------------
+  // 写
+  // -------------------------------------------------------------------------
+
+  /**
+   * 追加一批事件（一个事务）。
+   * 返回事件序号。任何一步抛错都整批回滚，库与摘要保持调用前的样子（A5）。
+   */
+  appendEvents(events: readonly NewEvent[], options: AppendOptions = {}): number[] {
+    const seqs: number[] = [];
+    const run = this.db.transaction(() => {
+      let next = this.nextSeq();
+      const stored: StoredEvent[] = [];
+
+      // 1. 事件行（source_captured 同时写原文表）
+      for (const input of events) {
+        const seq = next;
+        next += 1;
+        const id = input.id ?? eventIdForSeq(seq);
+        const payload = stripTransientPayload(input);
+        if (input.type === "source_captured") {
+          const captured = input.payload as SourceCapturedPayload;
+          this.db
+            .query(
+              "INSERT INTO sources (source_id, kind, locator, text, previous_source_id) VALUES (?, ?, ?, ?, ?)",
+            )
+            .run(
+              captured.source_id,
+              captured.kind,
+              captured.locator,
+              captured.text,
+              captured.previous_source_id,
+            );
+        }
+        this.db
+          .query(
+            "INSERT INTO events (seq, id, type, actor, call_id, via, ts, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(
+            seq,
+            id,
+            input.type,
+            input.actor,
+            input.callId ?? null,
+            input.via ?? null,
+            input.at,
+            JSON.stringify(payload),
+          );
+        stored.push({
+          seq,
+          id,
+          type: input.type,
+          actor: input.actor,
+          call_id: input.callId ?? null,
+          via: input.via ?? null,
+          at: input.at,
+          payload,
+        });
+        seqs.push(seq);
+      }
+      options.onStep?.("insert-events");
+
+      // 2. 基础投影 P1–P9
+      const ctx: ProjectionContext = { db: this.db, hashOps: [] };
+      for (const event of stored) {
+        applyProjection(ctx, event);
+      }
+      options.onStep?.("apply-projections");
+
+      // 3. 摘要
+      this.hasher.apply(ctx.hashOps satisfies readonly HashOp[]);
+      options.onStep?.("update-hashes");
+    });
+    run();
+    return seqs;
+  }
+
+  // -------------------------------------------------------------------------
+  // 全量重放与校验（4.4；检查点部分在 M11）
+  // -------------------------------------------------------------------------
+
+  /** 从头重放得到的内存库（不写盘、不碰现有库）。 */
+  private buildReplay(): Store {
+    const replay = Store.open(":memory:");
+    const insertSource = replay.db.query(
+      "INSERT INTO sources (source_id, kind, locator, text, previous_source_id) VALUES (?, ?, ?, ?, ?)",
+    );
+    for (const source of this.readSources()) {
+      insertSource.run(
+        source.source_id,
+        source.kind,
+        source.locator,
+        source.text,
+        source.previous_source_id,
+      );
+    }
+    const ctx: ProjectionContext = { db: replay.db, hashOps: [] };
+    for (const event of this.readEvents()) {
+      applyProjection(ctx, event);
+    }
+    replay.hasher.apply(ctx.hashOps);
+    return replay;
+  }
+
+  /** 从头重放两次的结果（测试 T-12：同一序列重放两次逐行相同、摘要相同）。 */
+  replayTables(): Record<string, TableRow[]> {
+    const replay = this.buildReplay();
+    try {
+      return replay.dumpTables();
+    } finally {
+      replay.close();
+    }
+  }
+
+  /** 从头重放得到的内存库里各表的摘要（与库里的摘要比较，T-12）。 */
+  replayDigests(): Record<string, TableDigest> {
+    const replay = this.buildReplay();
+    try {
+      const digests: Record<string, TableDigest> = {};
+      for (const meta of P_TABLES) {
+        const scanned = scanTableDigests(replay.db, meta);
+        digests[meta.name] = {
+          table: meta.name,
+          count: scanned.total.count,
+          digest: formatDigest(scanned.total.digest),
+        };
+      }
+      return digests;
+    } finally {
+      replay.close();
+    }
+  }
+
+  /**
+   * 校验（T-12/T-13 的 M2 部分）：
+   * - 增量维护的摘要 vs 直接扫描：发现摘要维护 bug 或有人直接改派生表；
+   * - 库里的派生表 vs 从头重放：发现增量结果与定义直接算的不一样。
+   * 不一致时给出表、分桶、以及该桶里对不上的主键（分桶定位）。
+   */
+  verifyFullReplay(): VerifyReport {
+    const replay = this.buildReplay();
+    const hashMismatches: BucketMismatch[] = [];
+    const replayMismatches: BucketMismatch[] = [];
+
+    for (const meta of P_TABLES) {
+      const diskScan = scanTableDigests(this.db, meta);
+      const replayScan = scanTableDigests(replay.db, meta);
+      const storedTotal = this.hasher.total(meta);
+      const storedBuckets = new Map<number, { count: number; digest: bigint }>();
+      const bucketRows = this.db
+        .query("SELECT bucket, row_count, digest FROM d_hash WHERE table_name = ? AND bucket >= 0")
+        .all(meta.name) as Array<{ bucket: number; row_count: number; digest: string }>;
+      for (const row of bucketRows) {
+        storedBuckets.set(row.bucket, { count: row.row_count, digest: parseDigest(row.digest) });
+      }
+
+      // 1. 摘要维护 vs 直接扫描
+      if (
+        storedTotal.count !== diskScan.total.count ||
+        storedTotal.digest !== diskScan.total.digest
+      ) {
+        hashMismatches.push({
+          table: meta.name,
+          bucket: -1,
+          diskDigest: formatDigest(storedTotal.digest),
+          replayDigest: formatDigest(diskScan.total.digest),
+          differingKeys: [],
+        });
+      }
+      for (const [bucket, actual] of diskScan.buckets) {
+        const stored = storedBuckets.get(bucket);
+        if (stored === undefined || stored.digest !== actual.digest || stored.count !== actual.count) {
+          hashMismatches.push({
+            table: meta.name,
+            bucket,
+            diskDigest: stored === undefined ? "0" : formatDigest(stored.digest),
+            replayDigest: formatDigest(actual.digest),
+            differingKeys: [],
+          });
+        }
+      }
+      for (const [bucket, stored] of storedBuckets) {
+        if (!diskScan.buckets.has(bucket) && stored.count !== 0) {
+          hashMismatches.push({
+            table: meta.name,
+            bucket,
+            diskDigest: formatDigest(stored.digest),
+            replayDigest: "0",
+            differingKeys: [],
+          });
+        }
+      }
+
+      // 2. 库 vs 从头重放
+      if (
+        diskScan.total.count !== replayScan.total.count ||
+        diskScan.total.digest !== replayScan.total.digest
+      ) {
+        replayMismatches.push({
+          table: meta.name,
+          bucket: -1,
+          diskDigest: formatDigest(diskScan.total.digest),
+          replayDigest: formatDigest(replayScan.total.digest),
+          differingKeys: [],
+        });
+      }
+      const allBuckets = new Set<number>([...diskScan.buckets.keys(), ...replayScan.buckets.keys()]);
+      for (const bucket of allBuckets) {
+        const diskBucket = diskScan.buckets.get(bucket) ?? { count: 0, digest: 0n };
+        const replayBucket = replayScan.buckets.get(bucket) ?? { count: 0, digest: 0n };
+        if (diskBucket.count === replayBucket.count && diskBucket.digest === replayBucket.digest) {
+          continue;
+        }
+        replayMismatches.push({
+          table: meta.name,
+          bucket,
+          diskDigest: formatDigest(diskBucket.digest),
+          replayDigest: formatDigest(replayBucket.digest),
+          differingKeys: differingKeysInBucket(this, replay, meta, bucket),
+        });
+      }
+    }
+
+    replay.close();
+    return {
+      ok: hashMismatches.length === 0 && replayMismatches.length === 0,
+      hashMismatches,
+      replayMismatches,
+    };
+  }
+}
+
+/** 去掉只在输入里用的字段（source_captured 的 text 存原文表，不留在 payload 里）。 */
+function stripTransientPayload(input: NewEvent): Record<string, unknown> {
+  const payload = { ...(input.payload as unknown as Record<string, unknown>) };
+  if (input.type === "source_captured") delete payload["text"];
+  return payload;
+}
+
+/** 在某个桶里找出两份状态不同的主键（逐行比较，边界由分桶限定）。 */
+function differingKeysInBucket(
+  disk: Store,
+  replay: Store,
+  meta: TableMeta,
+  bucket: number,
+): string[] {
+  const keysOf = (store: Store): Map<string, string> => {
+    const rows = store.db.query(`SELECT * FROM ${meta.name}`).all() as TableRow[];
+    const map = new Map<string, string>();
+    for (const row of rows) {
+      const values = rowValues(meta, row);
+      const key = meta.pkColumns.map((column) => String(row[column] ?? "")).join("\u0000");
+      if (Number(BigInt(`0x${sha256HexForBucket(key)}`) % 256n) !== bucket) continue;
+      map.set(key, JSON.stringify(values));
+    }
+    return map;
+  };
+  const diskKeys = keysOf(disk);
+  const replayKeys = keysOf(replay);
+  const differing: string[] = [];
+  for (const key of new Set([...diskKeys.keys(), ...replayKeys.keys()])) {
+    if (diskKeys.get(key) !== replayKeys.get(key)) differing.push(key);
+  }
+  return differing;
+}
+
+function sha256HexForBucket(input: string): string {
+  return new Bun.CryptoHasher("sha256").update(input, "utf8").digest("hex");
+}
