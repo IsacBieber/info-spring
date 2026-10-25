@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Store } from "../store/store";
+import type { CandidateWeights } from "../read/candidates";
 import { getCandidateWeights, prepare } from "../read/ops";
 import type { TableDigest } from "../store/store";
 
@@ -102,7 +103,7 @@ export function setSetting(store: Store, key: string, value: string): void {
 }
 
 export interface FitResult {
-  readonly weights: { context: number; recency: number };
+  readonly weights: CandidateWeights;
   readonly before: number;
   readonly after: number;
 }
@@ -115,15 +116,29 @@ interface TruthRow {
   parent: string;
 }
 
-/** T-42：按创建历史做留一法，网格搜索候选位置的两个初值权重，存进设置。 */
+/**
+ * T-42：用库里已有记录的父节点当标注，做留一法（把这条记录和它的子树当作还不存在），
+ * 在一组权重里挑前 5 命中率最高的，存进设置。数据太少（少于 20 条有父节点的记录）时保留初值。
+ */
 export function fitCandidateWeights(store: Store): FitResult {
-  const rows = store.db.query("SELECT record_id, title, purpose, key_points, parent_id FROM d_p1_records").all() as Array<{
+  const rows = store.db.query("SELECT record_id, title, purpose, key_points, parent_id FROM d_p1_records r JOIN d_p6_valid v USING (record_id) WHERE v.valid = 1").all() as Array<{
     record_id: string;
     title: string;
     purpose: string;
     key_points: string;
     parent_id: string | null;
   }>;
+  const childrenOf = new Map<string, string[]>();
+  for (const row of rows) if (typeof row.parent_id === "string") childrenOf.set(row.parent_id, [...(childrenOf.get(row.parent_id) ?? []), row.record_id]);
+  const subtree = (id: string): Set<string> => {
+    const found = new Set<string>([id]);
+    const stack = [id];
+    while (stack.length > 0) for (const child of childrenOf.get(stack.pop() ?? "") ?? []) if (!found.has(child)) {
+      found.add(child);
+      stack.push(child);
+    }
+    return found;
+  };
   const truth: TruthRow[] = rows.flatMap((row) => {
     if (typeof row.parent_id !== "string") return [];
     const keyPoints: string[] = [];
@@ -142,11 +157,11 @@ export function fitCandidateWeights(store: Store): FitResult {
     return [{ record_id: row.record_id, title: row.title, purpose: row.purpose, keyPoints, parent: row.parent_id }];
   });
   const at = new Date().toISOString();
-  const rate = (weights: { context: number; recency: number }): number => {
+  const rate = (weights: CandidateWeights): number => {
     if (truth.length === 0) return 0;
     let hits = 0;
     for (const item of truth) {
-      const result = prepare(store, { title: item.title, purpose: item.purpose, key_points: item.keyPoints }, at, weights);
+      const result = prepare(store, { title: item.title, purpose: item.purpose, key_points: item.keyPoints }, at, weights, subtree(item.record_id));
       if (result.candidates.some((candidate) => candidate.record_id === item.parent)) hits += 1;
     }
     return hits / truth.length;
@@ -154,13 +169,17 @@ export function fitCandidateWeights(store: Store): FitResult {
   const before = rate(getCandidateWeights(store));
   let best = getCandidateWeights(store);
   let bestRate = before;
-  for (const context of [1, 2, 3, 5]) {
-    for (const recency of [0, 0.5, 1, 2]) {
-      const candidate = { context, recency };
-      const candidateRate = rate(candidate);
-      if (candidateRate > bestRate) {
-        best = candidate;
-        bestRate = candidateRate;
+  if (truth.length >= 20) {
+    for (const self of [0.5, 1, 2]) {
+      for (const child of [0, 0.5, 0.8, 1.5]) {
+        for (const descendants of [0, 0.25, 0.5, 1]) {
+          const candidate = { self, child, descendants };
+          const candidateRate = rate(candidate);
+          if (candidateRate > bestRate) {
+            best = candidate;
+            bestRate = candidateRate;
+          }
+        }
       }
     }
   }

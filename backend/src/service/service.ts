@@ -8,7 +8,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import type { Store } from "../store/store";
 import { commit } from "../write/commit";
-import { note, path, prepare, queue as queueOp, read, search, trees } from "../read/ops";
+import { note, path, prepare, read, search, trees } from "../read/ops";
 import { acceptGroup, comments, decide, undo, queue as reviewQueue, timeline } from "../review/queue";
 import { checklist, finish, go, next, start, status as reviewStatus, submit } from "../review/run";
 

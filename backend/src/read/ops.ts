@@ -6,7 +6,9 @@ import type { Store } from "../store/store";
 import { orphanRecords, readingPath } from "../domain/derived/reading";
 import { searchIndex } from "../search/index";
 import { notePlainText } from "../notes/notes";
-import { extractAbbreviations, normalizeText, textWidth } from "../../../shared/text";
+import { normalizeText, textWidth } from "../../../shared/text";
+import { abbreviationsIn, explainedIn, recordText } from "../write/checks";
+import { candidateWeights, rankCandidates, type CandidateWeights } from "./candidates";
 
 export interface ReadToken {
   readonly token: string;
@@ -335,80 +337,46 @@ export interface PrepareResult {
   readonly token: string;
 }
 
-function bigramOverlap(left: string, right: string): number {
-  const grams = (text: string): Set<string> => {
-    const chars = Array.from(normalizeText(text));
-    const set = new Set<string>();
-    for (let index = 0; index + 1 < chars.length; index += 1) {
-      const a = chars[index];
-      const b = chars[index + 1];
-      if (a !== undefined && b !== undefined) set.add(a + b);
-    }
-    return set;
-  };
-  const leftGrams = grams(left);
-  const rightGrams = grams(right);
-  let shared = 0;
-  for (const gram of leftGrams) if (rightGrams.has(gram)) shared += 1;
-  return shared;
-}
+export { candidateWeights as getCandidateWeights } from "./candidates";
 
-/** 候选挂载位置（前 5 个）与可能重复的标题。初值权重：文脉 2、最近活动 1。 */
-export function getCandidateWeights(store: Store): { context: number; recency: number } {
-  const row = store.db.query("SELECT value FROM kv WHERE key = ?").get("settings.candidate_weights") as
-    | { value: string }
-    | null;
-  if (row === null) return { context: 2, recency: 1 };
-  try {
-    const parsed = JSON.parse(row.value) as { context?: unknown; recency?: unknown };
-    return {
-      context: typeof parsed.context === "number" ? parsed.context : 2,
-      recency: typeof parsed.recency === "number" ? parsed.recency : 1,
-    };
-  } catch {
-    return { context: 2, recency: 1 };
-  }
-}
-
+/**
+ * 归档前的准备（操作与接口 2.1）：前 5 个候选父节点（P1）、标题相同的已有记录、还没解释过的缩写。
+ * exclude 只给留一法用（T-42：把这条记录和它的子树当作还不存在）。
+ */
 export function prepare(
   store: Store,
   input: { title: string; purpose: string; key_points: readonly string[] },
   at: string,
-  weights: { context: number; recency: number } = getCandidateWeights(store),
+  weights: CandidateWeights = candidateWeights(store),
+  exclude: ReadonlySet<string> = new Set(),
 ): PrepareResult {
-  const rows = store.db
-    .query(
-      "SELECT r.record_id, r.title, r.purpose, r.detail, COALESCE(a.last_seq, 0) AS last_seq " +
-        "FROM d_p1_records r LEFT JOIN d_s6_activity a ON a.record_id = r.record_id " +
-        "JOIN d_p6_valid v ON v.record_id = r.record_id AND v.valid = 1",
-    )
-    .all() as Array<{ record_id: string; title: string; purpose: string; detail: string; last_seq: number }>;
-  const maxSeq = rows.reduce((max, row) => Math.max(max, row.last_seq), 0) || 1;
   const queryText = `${input.title} ${input.purpose} ${input.key_points.join(" ")}`;
-  const scored = rows
-    .map((row) => {
-      const overlap = bigramOverlap(queryText, `${row.title} ${row.purpose} ${row.detail}`);
-      const recency = row.last_seq / maxSeq;
-      return {
-        record_id: row.record_id,
-        title: row.title,
-        path: readingAncestors(store, row.record_id),
-        score: overlap * weights.context + recency * weights.recency,
-      };
-    })
-    .sort((left, right) => right.score - left.score)
-    .slice(0, 5);
+  const titleQuery = store.db.query("SELECT title FROM d_p1_records WHERE record_id = ?");
+  const candidates: Candidate[] = rankCandidates(store, queryText, weights, exclude).map((candidate) => ({
+    record_id: candidate.record_id,
+    title: String((titleQuery.get(candidate.record_id) as { title: string } | null)?.title ?? ""),
+    path: readingAncestors(store, candidate.record_id),
+    score: candidate.score,
+  }));
+  // C8 的“标题相同”：只扫标题一列
   const normalizedTitle = normalizeText(input.title);
-  const duplicates = rows
-    .filter((row) => normalizeText(row.title) === normalizedTitle)
+  const duplicates = (
+    store.db.query("SELECT r.record_id, r.title FROM d_p1_records r JOIN d_p6_valid v ON v.record_id = r.record_id AND v.valid = 1").all() as Array<{ record_id: string; title: string }>
+  )
+    .filter((row) => !exclude.has(row.record_id) && normalizeText(row.title) === normalizedTitle)
     .map((row) => row.record_id);
-  const abbreviations = extractAbbreviations(queryText);
-  const unexplained = abbreviations.filter((abbreviation) => {
-    const pattern = new RegExp(`${abbreviation}\\s*[（(]`, "u");
-    return !rows.some((row) => pattern.test(`${row.title} ${row.purpose} ${row.detail}`));
+  // C13：缩写在有效记录里有没有被解释过（先用 LIKE 筛，再按“同一句紧跟括号”确认）
+  const unexplained = [...new Set(abbreviationsIn(queryText))].filter((abbreviation) => {
+    const rows = store.db
+      .query(
+        "SELECT r.title, r.purpose, r.detail, r.key_points FROM d_p1_records r JOIN d_p6_valid v ON v.record_id = r.record_id AND v.valid = 1 " +
+          "WHERE r.title LIKE ?1 OR r.purpose LIKE ?1 OR r.detail LIKE ?1 OR r.key_points LIKE ?1",
+      )
+      .all(`%${abbreviation}%`) as Array<Record<string, unknown>>;
+    return !rows.some((row) => explainedIn(recordText(row), abbreviation));
   });
-  const token = issueReadToken(store, [...scored.map((row) => row.record_id), ...duplicates], at).token;
-  return { candidates: scored, duplicates, unexplained_abbreviations: unexplained, token };
+  const token = issueReadToken(store, [...candidates.map((candidate) => candidate.record_id), ...duplicates], at).token;
+  return { candidates, duplicates, unexplained_abbreviations: unexplained, token };
 }
 
 function readingAncestors(store: Store, recordId: string): string[] {
@@ -456,6 +424,3 @@ export function note(store: Store, noteId: string | null): { notes: NoteView[] }
   };
 }
 
-export function queue(): { proposals: [] } {
-  return { proposals: [] };
-}

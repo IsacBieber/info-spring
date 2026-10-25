@@ -67,7 +67,7 @@ export interface CheckResult {
 export class ReadSet {
   readonly records = new Map<string, number>();
   readonly negatives: string[] = [];
-  constructor(private readonly versions: ReadonlyMap<string, number>) {}
+  constructor(private readonly versions: { get(recordId: string): number | undefined }) {}
   record(recordId: string): void {
     const version = this.versions.get(recordId);
     if (version !== undefined) this.records.set(recordId, version);
@@ -96,54 +96,60 @@ const KEY_POINTS_MAX_COUNT = 5;
 const TOO_WIDE_THRESHOLD = 12;
 const SENTENCE_END = /[。！？；!?;]/u;
 
+/**
+ * 按需查、查过就记住的只读视图。检查只碰到少数记录，不整表读出来（一万条记录时整表读要几百毫秒）。
+ */
+class Lookup<V> {
+  private readonly cache = new Map<string, V | undefined>();
+  constructor(private readonly load: (key: string) => V | undefined) {}
+  get(key: string): V | undefined {
+    if (!this.cache.has(key)) this.cache.set(key, this.load(key));
+    return this.cache.get(key);
+  }
+  has(key: string): boolean {
+    return this.get(key) !== undefined;
+  }
+}
+
 interface CurrentState {
-  readonly records: Map<string, Record<string, unknown>>;
-  readonly versions: Map<string, number>;
-  readonly authors: Map<string, string>;
-  readonly marked: Map<string, boolean>;
-  readonly relations: Map<string, Record<string, unknown>>;
-  readonly valid: Map<string, boolean>;
-  readonly supersededBy: Map<string, string | null>;
-  readonly starts: Map<string, boolean>;
-  readonly sources: Map<string, string>;
-  /** P9 的引文区间（C8 判“引了同一段原文”用）。 */
-  rawRanges: Array<{ source_id: string; record_id: string; start: number; end: number }>;
+  readonly store: Store;
+  readonly records: Lookup<Record<string, unknown>>;
+  readonly versions: Lookup<number>;
+  readonly authors: Lookup<string>;
+  readonly marked: Lookup<boolean>;
+  readonly relations: Lookup<Record<string, unknown>>;
+  readonly valid: Lookup<boolean>;
+  readonly sources: Lookup<string>;
   readonly readset: ReadSet;
 }
 
 function loadState(store: Store): CurrentState {
-  const tables = store.dumpTables();
-  const records = new Map<string, Record<string, unknown>>();
-  for (const row of tables["d_p1_records"] ?? []) records.set(String(row["record_id"]), row);
-  const versions = new Map<string, number>();
-  for (const row of tables["d_p2_versions"] ?? []) versions.set(String(row["record_id"]), Number(row["semantic_version"]));
-  const authors = new Map<string, string>();
-  for (const row of tables["d_p3_authors"] ?? []) authors.set(`${String(row["record_id"])}\u0000${String(row["aspect"])}`, String(row["author"]));
-  const marked = new Map<string, boolean>();
-  for (const row of tables["d_p8_decisions"] ?? []) marked.set(String(row["record_id"]), Number(row["marked"]) === 1);
-  const relations = new Map<string, Record<string, unknown>>();
-  for (const row of tables["d_p7_relations"] ?? []) relations.set(String(row["relation_id"]), row);
-  const valid = new Map<string, boolean>();
-  const supersededBy = new Map<string, string | null>();
-  for (const row of tables["d_p6_valid"] ?? []) {
-    valid.set(String(row["record_id"]), Number(row["valid"]) === 1);
-    supersededBy.set(String(row["record_id"]), typeof row["superseded_by"] === "string" ? row["superseded_by"] : null);
-  }
-  const starts = new Map<string, boolean>();
-  for (const row of tables["d_s2_startpoints"] ?? []) starts.set(String(row["record_id"]), Number(row["is_start"]) === 1);
-  const sources = new Map<string, string>();
-  for (const source of store.readSources()) sources.set(source.source_id, source.text);
+  const db = store.db;
+  const recordQuery = db.query("SELECT * FROM d_p1_records WHERE record_id = ?");
+  const versionQuery = db.query("SELECT semantic_version FROM d_p2_versions WHERE record_id = ?");
+  const authorQuery = db.query("SELECT author FROM d_p3_authors WHERE record_id = ? AND aspect = ?");
+  const markedQuery = db.query("SELECT marked FROM d_p8_decisions WHERE record_id = ?");
+  const relationQuery = db.query("SELECT * FROM d_p7_relations WHERE relation_id = ?");
+  const validQuery = db.query("SELECT valid FROM d_p6_valid WHERE record_id = ?");
+  const versions = new Lookup<number>((id) => (versionQuery.get(id) as { semantic_version: number } | null)?.semantic_version);
   return {
-    records,
+    store,
+    records: new Lookup((id) => (recordQuery.get(id) as Record<string, unknown> | null) ?? undefined),
     versions,
-    authors,
-    marked,
-    relations,
-    valid,
-    supersededBy,
-    starts,
-    sources,
-    rawRanges: [],
+    authors: new Lookup((key) => {
+      const [id, aspect] = key.split("\u0000");
+      return (authorQuery.get(id ?? "", aspect ?? "") as { author: string } | null)?.author;
+    }),
+    marked: new Lookup((id) => {
+      const row = markedQuery.get(id) as { marked: number } | null;
+      return row === null ? undefined : row.marked === 1;
+    }),
+    relations: new Lookup((id) => (relationQuery.get(id) as Record<string, unknown> | null) ?? undefined),
+    valid: new Lookup((id) => {
+      const row = validQuery.get(id) as { valid: number } | null;
+      return row === null ? undefined : row.valid === 1;
+    }),
+    sources: new Lookup((id) => store.sourceText(id) ?? undefined),
     readset: new ReadSet(versions),
   };
 }
@@ -156,10 +162,7 @@ function error(code: string, at: string, extras: Record<string, unknown> = {}): 
 
 /** 这条记录有没有任何一处最后的作者是你（D3）。 */
 function userEditedAny(state: CurrentState, recordId: string): boolean {
-  for (const [key, author] of state.authors) {
-    if (key.startsWith(`${recordId}\u0000`) && author === "user") return true;
-  }
-  return false;
+  return state.store.db.query("SELECT 1 FROM d_p3_authors WHERE record_id = ? AND author = 'user' LIMIT 1").get(recordId) !== null;
 }
 
 /**
@@ -179,11 +182,7 @@ function parentOf(state: CurrentState, recordId: string): string | null {
 }
 
 function childrenOf(state: CurrentState, recordId: string): string[] {
-  const result: string[] = [];
-  for (const [childId, row] of state.records) {
-    if (row["parent_id"] === recordId) result.push(childId);
-  }
-  return result;
+  return (state.store.db.query("SELECT record_id FROM d_p1_records WHERE parent_id = ? ORDER BY record_id").all(recordId) as Array<{ record_id: string }>).map((row) => row.record_id);
 }
 
 function sourceTextOf(input: CheckInput, state: CurrentState, sourceId: string): string | null {
@@ -206,12 +205,8 @@ function isNoEffect(state: CurrentState, op: PlannedOp): boolean {
       return parentOf(state, op.recordId) === op.newParentId;
     case "mark_decision":
       return (state.marked.get(op.recordId) === true) === op.marked;
-    case "relate": {
-      for (const relation of state.relations.values()) {
-        if (relation["type"] === op.type && relation["from_id"] === op.from && relation["to_id"] === op.to) return true;
-      }
-      return false;
-    }
+    case "relate":
+      return state.store.db.query("SELECT 1 FROM d_p7_relations WHERE type = ? AND from_id = ? AND to_id = ? LIMIT 1").get(op.type, op.from, op.to) !== null;
     default:
       return false;
   }
@@ -219,18 +214,16 @@ function isNoEffect(state: CurrentState, op: PlannedOp): boolean {
 
 /** 检查用的一批记录：当前库里的 + 同一批 create 的（B10：同批新建可互相引用）。 */
 interface Universe {
-  readonly recordIds: Set<string>;
+  readonly state: CurrentState;
   readonly created: Map<string, { title: string; purpose: string; keyPoints: PlannedKeyPoint[]; detail: string; rootState: PlannedRootState | null; parentId: string | null }>;
 }
 
 function buildUniverse(state: CurrentState, request: ResolvedRequest): Universe {
-  const recordIds = new Set<string>(state.records.keys());
   const created = new Map<string, {
     title: string; purpose: string; keyPoints: PlannedKeyPoint[]; detail: string; rootState: PlannedRootState | null; parentId: string | null;
   }>();
   for (const op of request.ops) {
     if (op.op !== "create") continue;
-    recordIds.add(op.recordId);
     created.set(op.recordId, {
       title: op.title,
       purpose: op.purpose,
@@ -240,11 +233,11 @@ function buildUniverse(state: CurrentState, request: ResolvedRequest): Universe 
       parentId: op.parentId,
     });
   }
-  return { recordIds, created };
+  return { state, created };
 }
 
 function recordExists(universe: Universe, id: string): boolean {
-  return universe.recordIds.has(id);
+  return universe.created.has(id) || universe.state.records.has(id);
 }
 
 function isRootPlanned(universe: Universe, state: CurrentState, id: string): boolean {
@@ -678,11 +671,14 @@ function checkContent(input: CheckInput, state: CurrentState, content: Content, 
   const similar: Array<{ record_id: string; why: string }> = [];
   if (content.titleChanged) {
     const normalizedTitle = normalizeText(content.title);
-    for (const [recordId, record] of state.records) {
-      if (recordId === content.recordId || state.valid.get(recordId) === false) continue;
-      if (normalizeText(String(record["title"] ?? "")) === normalizedTitle) {
-        state.readset.record(recordId);
-        similar.push({ record_id: recordId, why: "标题规范化后相同" });
+    const titles = state.store.db
+      .query("SELECT r.record_id AS record_id, r.title AS title FROM d_p1_records r JOIN d_p6_valid v ON v.record_id = r.record_id AND v.valid = 1")
+      .all() as Array<{ record_id: string; title: string }>;
+    for (const row of titles) {
+      if (row.record_id === content.recordId) continue;
+      if (normalizeText(row.title) === normalizedTitle) {
+        state.readset.record(row.record_id);
+        similar.push({ record_id: row.record_id, why: "标题规范化后相同" });
       }
     }
     if (similar.length === 0) state.readset.negative("title", normalizedTitle);
@@ -720,8 +716,15 @@ function checkContent(input: CheckInput, state: CurrentState, content: Content, 
       if (reported.has(abbreviation)) continue;
       if (ownTexts.some((own) => explainedIn(own, abbreviation))) continue;
       let explainedElsewhere = false;
-      for (const [recordId, record] of state.records) {
-        if (recordId === content.recordId || state.valid.get(recordId) === false) continue;
+      const mentions = state.store.db
+        .query(
+          "SELECT r.* FROM d_p1_records r JOIN d_p6_valid v ON v.record_id = r.record_id AND v.valid = 1 " +
+            "WHERE r.title LIKE ?1 OR r.purpose LIKE ?1 OR r.detail LIKE ?1 OR r.key_points LIKE ?1",
+        )
+        .all(`%${abbreviation}%`) as Array<Record<string, unknown>>;
+      for (const record of mentions) {
+        const recordId = String(record["record_id"] ?? "");
+        if (recordId === content.recordId) continue;
         if (explainedIn(recordText(record), abbreviation)) {
           state.readset.record(recordId);
           explainedElsewhere = true;
@@ -825,12 +828,7 @@ interface StoredRange {
 }
 
 function storeRangesForSource(state: CurrentState, sourceId: string): StoredRange[] {
-  const ranges: StoredRange[] = [];
-  for (const row of state.rawRanges ?? []) {
-    if (row.source_id !== sourceId) continue;
-    ranges.push({ record_id: row.record_id, start: row.start, end: row.end });
-  }
-  return ranges;
+  return state.store.db.query("SELECT record_id, start, end FROM d_p9_quote_ranges WHERE source_id = ?").all(sourceId) as StoredRange[];
 }
 
 function dGroup(input: CheckInput, state: CurrentState, universe: Universe): CheckResult {
@@ -905,12 +903,6 @@ function dGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
 /** 跑全部检查：B 组顺序（前一步不过就停）→ C 组 → D 组（一次报全）。 */
 export function runChecks(input: CheckInput): CheckResult {
   const state = loadState(input.store);
-  state.rawRanges = (input.store.dumpTables()["d_p9_quote_ranges"] ?? []).map((row) => ({
-    source_id: String(row["source_id"] ?? ""),
-    record_id: String(row["record_id"] ?? ""),
-    start: Number(row["start"] ?? 0),
-    end: Number(row["end"] ?? 0),
-  }));
   const universe = buildUniverse(state, input.request);
 
   const b = bGroup(input, state, universe);

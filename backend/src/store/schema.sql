@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS d_p4_children (
   added_seq INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_p4_parent ON d_p4_children(parent_id, added_seq);
+CREATE INDEX IF NOT EXISTS idx_p1_parent ON d_p1_records(parent_id);
+CREATE INDEX IF NOT EXISTS idx_p3_author ON d_p3_authors(record_id, author);
 
 -- P5 所在的树 root_id（NULL = 走不到任何根：游离）
 CREATE TABLE IF NOT EXISTS d_p5_roots (
