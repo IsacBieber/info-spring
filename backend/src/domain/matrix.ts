@@ -20,8 +20,8 @@ export interface CellSpec {
   readonly effects: readonly MatrixEffect[];
   /** 触发“并/问”的规则编号（如 ①、ⓐ）或备注。 */
   readonly note?: string;
-  /** 这一格只对某种关系类型生效（关系事件用）。 */
-  readonly variant?: "支持" | "矛盾";
+  /** 关系事件：按关系类型给效果（没列出的类型为“无”）。 */
+  readonly byRelation?: Partial<Record<"支持" | "矛盾" | "引用" | "相关", readonly MatrixEffect[]>>;
   /** true = 评审接受改动那一行：效果按改动内的记录事件取。 */
   readonly delegated?: true;
 }
@@ -76,7 +76,7 @@ export const MATRIX: Readonly<Record<MatrixRowKey, Readonly<Record<Direction, Ce
   record_moved: {
     自身: { effects: ["算", "问"], note: "根移到别处下、或移成没有父节点则问 ⓓ" },
     父: { effects: ["算"], note: "新旧父都算" },
-    子: NONE,
+    子: { effects: ["算"], note: "移到另一棵树时，整棵子树所在的树跟着变（P5）" },
     被支持者: NONE,
     矛盾方: NONE,
     引用者: NONE,
@@ -93,16 +93,16 @@ export const MATRIX: Readonly<Record<MatrixRowKey, Readonly<Record<Direction, Ce
     自身: SELF_COMPUTE,
     父: NONE,
     子: NONE,
-    被支持者: { effects: ["算"], note: "仅支持关系（支持：算）", variant: "支持" },
-    矛盾方: { effects: ["算", "问"], note: "仅矛盾关系；双方都是你确认过的记录则问 ⓒ", variant: "矛盾" },
+    被支持者: { effects: ["算"], note: "支持：被支持者的依据重算；矛盾：自身变成有争议，它支持的记录依据重算", byRelation: { 支持: ["算"], 矛盾: ["算"] } },
+    矛盾方: { effects: ["算", "问"], note: "仅矛盾关系；双方都是你确认过的记录则问 ⓒ", byRelation: { 矛盾: ["算", "问"] } },
     引用者: NONE,
   },
   relation_withdrawn: {
     自身: SELF_COMPUTE,
     父: NONE,
     子: NONE,
-    被支持者: { effects: ["查"], note: "仅撤回支持（支持：查）", variant: "支持" },
-    矛盾方: { effects: ["算"], note: "仅撤回矛盾（矛盾：算）", variant: "矛盾" },
+    被支持者: { effects: ["查"], note: "撤回支持：查；撤回矛盾：自身不再有争议，它支持的记录依据重算", byRelation: { 支持: ["查"], 矛盾: ["算"] } },
+    矛盾方: { effects: ["算"], note: "仅撤回矛盾（矛盾：算）", byRelation: { 矛盾: ["算"] } },
     引用者: NONE,
   },
   decision_marked: {
@@ -117,7 +117,7 @@ export const MATRIX: Readonly<Record<MatrixRowKey, Readonly<Record<Direction, Ce
     自身: SELF_COMPUTE,
     父: NONE,
     子: NONE,
-    被支持者: { effects: ["查"], note: "判为有误时查" },
+    被支持者: { effects: ["查"], note: "判为有误时查；其余判断改变自身是否为起点，它支持的记录依据重算" },
     矛盾方: NONE,
     引用者: NONE,
   },
@@ -203,12 +203,12 @@ export function effectsForCell(
 ): readonly MatrixEffect[] {
   const spec = MATRIX[row][direction];
   if (spec.delegated === true) return []; // 由 acceptedEvent 逐条套用
-  if (row === "relation_added" || row === "relation_withdrawn") {
-    const type = relationTypeOverride ?? String(event.payload["type"] ?? "");
-    if (spec.variant !== undefined && type !== spec.variant) return ["无"];
+  if (spec.byRelation !== undefined) {
+    const type = (relationTypeOverride ?? String(event.payload["type"] ?? "")) as keyof NonNullable<CellSpec["byRelation"]>;
+    return spec.byRelation[type] ?? ["无"];
   }
   if (row === "judgment_recorded" && direction === "被支持者") {
-    return event.payload["verdict"] === "有误" ? spec.effects : ["无"];
+    return event.payload["verdict"] === "有误" ? ["查"] : ["算"];
   }
   return spec.effects;
 }

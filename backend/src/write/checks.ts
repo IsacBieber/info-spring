@@ -605,8 +605,9 @@ export function recordLinks(text: string): Set<string> {
 /** 大写缩写（规则总表 2.6）。 */
 const ABBREVIATION = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9]+(?![A-Za-z0-9_])/gu;
 
+/** 文字里的大写缩写。`[[记录编号]]` 是 C11 的链接，不是缩写，先去掉。 */
 export function abbreviationsIn(text: string): string[] {
-  return [...text.matchAll(ABBREVIATION)].map((match) => match[0]);
+  return [...text.replace(/\[\[[^[\]\s]+\]\]/gu, " ").matchAll(ABBREVIATION)].map((match) => match[0]);
 }
 
 type Push = (code: string, at: string, extras?: Record<string, unknown>) => void;

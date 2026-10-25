@@ -22,7 +22,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   source_captured: ["算", "无", "无", "无", "无", "查"],
   record_created: ["算", "算", "无", "无", "无", "无"],
   content_revised: ["算", "算", "无", "查", "查", "查"],
-  record_moved: ["算", "算", "无", "无", "无", "无"],
+  record_moved: ["算", "算", "算", "无", "无", "无"],
   record_superseded: ["算", "算", "并", "查", "算", "查"],
   relation_added: ["算", "无", "无", "算", "算", "无"],
   relation_withdrawn: ["算", "无", "无", "查", "算", "无"],
