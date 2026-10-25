@@ -4,7 +4,7 @@
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { EventOf } from "../../../shared/schema/event-schemas";
-import { createState, indexedForm, reindex, type FolderState, type LibraryState, type NoteState, type QuoteRange, type RecordState, type Relation } from "./state";
+import { buildTextIndexes, createState, type FolderState, type LibraryState, type NoteState, type QuoteRange, type RecordState, type Relation } from "./state";
 
 interface SnapshotData {
   readonly version: 1;
@@ -45,7 +45,7 @@ export function serializeState(state: LibraryState): Uint8Array {
   return gzipSync(Buffer.from(JSON.stringify(data), "utf8"));
 }
 
-export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) => string): LibraryState {
+export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) => string, options: { deferTextIndexes?: boolean } = {}): LibraryState {
   const data = JSON.parse(gunzipSync(blob).toString("utf8")) as SnapshotData;
   if (data.version !== 1) throw new Error(`快照格式 ${String(data.version)} 不认识`);
   const state = createState();
@@ -76,8 +76,7 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
     state.quoteRanges.set(key, range);
     state.rangesBySource.add(range.source_id, key);
   }
-  const empty = indexedForm(undefined);
-  for (const record of state.records.values()) reindex(state, record.id, empty, indexedForm(record));
+  state.textIndexed = false; // 文字索引由调用方在套完之后的事件后一次建好（buildTextIndexes）
   for (const note of data.notes) state.notes.set(note.id, note);
   for (const folder of data.folders) state.folders.set(folder.id, folder);
   for (const run of data.review.runs) state.review.runs.set(run.payload.run_id, run);
@@ -85,5 +84,6 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
   state.review.decisions.push(...data.review.decisions);
   for (const id of data.review.undone) state.review.undone.add(id);
   for (const [id, changes] of data.review.watch) state.review.watch.set(id, changes);
+  if (options.deferTextIndexes !== true) buildTextIndexes(state);
   return state;
 }

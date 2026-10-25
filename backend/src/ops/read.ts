@@ -4,7 +4,7 @@
  */
 import type { PathEntry, PathResponse, ReadResponse, RecordView, TreesResponse } from "../../../shared/schema/api";
 import { abbreviationsIn, explainedIn, normalizeText, textWidth } from "../../../shared/text";
-import { childrenOf, isRoot, rootOf, type LibraryState, type RecordState } from "../engine/state";
+import { allRoots, childrenOf, isRoot, type LibraryState, type RecordState } from "../engine/state";
 import { issueToken, type OpContext } from "./context";
 import { blocksToPlainText } from "./notes";
 import { candidateWeights, rankCandidates, searchAll, type CandidateWeights } from "./search";
@@ -29,24 +29,25 @@ export function pathTo(state: LibraryState, recordId: string): string[] {
 }
 
 /** 游离记录（R2）：不是根、且从任何根都走不到。 */
-export function orphans(state: LibraryState): string[] {
-  return [...state.records.values()].filter((record) => rootOf(state, record.id) === null).map((record) => record.id).sort();
+export function orphans(state: LibraryState, roots: ReadonlyMap<string, string | null> = allRoots(state)): string[] {
+  return [...roots].filter(([, root]) => root === null).map(([id]) => id).sort();
 }
 
 // ---- trees ----------------------------------------------------------------
 
 export function trees(ctx: OpContext): TreesResponse {
   const state = ctx.library.state;
+  const roots = allRoots(state);
   const last = new Map<string, number>();
   for (const record of state.records.values()) {
-    const root = rootOf(state, record.id);
+    const root = roots.get(record.id) ?? null;
     if (root !== null) last.set(root, Math.max(last.get(root) ?? 0, record.lastSeq));
   }
   const result = [...state.records.values()]
     .filter(isRoot)
     .map((record) => ({ record_id: record.id, title: record.title, goal: record.goal, progress: record.progress, last_activity: last.get(record.id) ?? 0 }))
     .sort((left, right) => right.last_activity - left.last_activity || (left.record_id < right.record_id ? -1 : 1));
-  return { trees: result, orphans: orphans(state), token: issueToken(ctx, result.map((tree) => tree.record_id)) };
+  return { trees: result, orphans: orphans(state, roots), token: issueToken(ctx, result.map((tree) => tree.record_id)) };
 }
 
 // ---- path ------------------------------------------------------------------

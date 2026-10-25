@@ -36,16 +36,23 @@ export function candidateWeights(ledger: Ledger): CandidateWeights {
 
 /** 自身相似度：共有二元组的 idf 之和，log(1 + N / df)。只算有效记录；exclude 里的不算（留一法用）。 */
 export function similarities(state: LibraryState, text: string, exclude: ReadonlySet<string> = new Set()): Map<string, number> {
-  const scores = new Map<string, number>();
+  const index = state.search;
   const total = state.records.size || 1;
+  const sums = new Float64Array(index.size);
+  const hit: number[] = [];
   for (const gram of bigrams(text)) {
-    const postings = state.search.get(gram);
+    const postings = index.get(gram);
     if (postings.size === 0) continue;
-    const idf = Math.log(1 + total / postings.size);
-    for (const id of postings) {
-      if (exclude.has(id) || state.records.get(id)?.valid !== true) continue;
-      scores.set(id, (scores.get(id) ?? 0) + idf);
+    const idf = Math.log(1 + total / postings.size); // 恒大于 0，所以 0 就是“还没命中”
+    for (const ordinal of postings) {
+      if (sums[ordinal] === 0) hit.push(ordinal);
+      sums[ordinal] = (sums[ordinal] ?? 0) + idf;
     }
+  }
+  const scores = new Map<string, number>();
+  for (const ordinal of hit) {
+    const id = index.idOf(ordinal);
+    if (!exclude.has(id) && state.records.get(id)?.valid === true) scores.set(id, sums[ordinal] ?? 0);
   }
   return scores;
 }

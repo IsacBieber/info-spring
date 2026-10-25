@@ -4,8 +4,7 @@ import { parseEvent } from "../../../shared/schema/event-schemas";
 import { bigrams, explainedAbbreviations, normalizeText } from "../../../shared/text";
 import { apply } from "../../src/engine/apply";
 import { restoreState, serializeState } from "../../src/engine/snapshot";
-import { Index, recordText, type LibraryState } from "../../src/engine/state";
-import { createState } from "../../src/engine/state";
+import { buildTextIndexes, createState, Index, recordText, type LibraryState } from "../../src/engine/state";
 import { asStoredEvents } from "../fixtures/scenario";
 import { generate } from "../gen/generator";
 
@@ -35,7 +34,7 @@ function expectedIndexes(state: LibraryState): Record<string, Array<[string, str
 
 function actualIndexes(state: LibraryState): Record<string, Array<[string, string[]]>> {
   const names = ["children", "supportOut", "supportIn", "relationsOf", "contradictionsOf", "basisOf", "citers", "evidenceChildren", "rangesBySource", "titles", "abbreviations", "search"] as const;
-  return Object.fromEntries(names.map((name) => [name, (state[name] as Index).entries()]));
+  return Object.fromEntries(names.map((name) => [name, (state[name] as { entries(): Array<[string, string[]]> }).entries()]));
 }
 
 describe("引擎的反向索引", () => {
@@ -51,6 +50,17 @@ describe("引擎的反向索引", () => {
       expect(actualIndexes(state)).toEqual(expectedIndexes(state));
       const restored = restoreState(serializeState(state), (id) => sources.get(id) ?? "");
       expect(actualIndexes(restored)).toEqual(actualIndexes(state));
+
+      // 恢复后仍有事件：只在全部套完后建索引，结果也应与增量维护一致。
+      const deferred = restoreState(serializeState(state), (id) => sources.get(id) ?? "", { deferTextIndexes: true });
+      const lastRecord = [...deferred.records.values()].find((record) => record.valid);
+      if (lastRecord === undefined) throw new Error("没有有效记录");
+      const revised = parseEvent({ seq: state.seq + 1, id: `tail${seed}`, type: "content_revised", actor: "agent:tail", at: "2026-10-26T00:00:00Z", call_id: null, via: null, payload: { record_id: lastRecord.id, aspect: "title", value: "恢复后的新标题" } });
+      apply(state, revised);
+      apply(deferred, revised);
+      buildTextIndexes(deferred);
+      expect(actualIndexes(deferred)).toEqual(actualIndexes(state));
+      expect(actualIndexes(deferred)).toEqual(expectedIndexes(deferred));
     }
   });
 });

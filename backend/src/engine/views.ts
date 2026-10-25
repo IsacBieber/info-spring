@@ -2,7 +2,7 @@
  * 派生值的“表格视图”：把内存状态渲染成 P1–P9、S1–S6 的行（列名、取值格式与 test/oracle 完全一致）。
  * 只给两处用：测试拿它和参考实现逐行比较；摘要（digest.ts）按它算。业务代码直接读内存状态，不走这里。
  */
-import { isRoot, isStart, rootOf, type LibraryState } from "./state";
+import { allRoots, isRoot, isStart, type LibraryState } from "./state";
 
 export type ViewValue = string | number | null;
 export type ViewRow = Readonly<Record<string, ViewValue>>;
@@ -38,13 +38,14 @@ export const VIEW_METAS: readonly ViewMeta[] = [
 
 export function renderViews(state: LibraryState): Views {
   const views: Views = Object.fromEntries(VIEW_METAS.map((meta) => [meta.name, [] as ViewRow[]]));
+  const roots = allRoots(state);
   const push = (table: string, row: ViewRow): void => {
     views[table]?.push(row);
   };
   const treeLast = new Map<string, number>();
   for (const record of state.records.values()) {
     const id = record.id;
-    const root = rootOf(state, id);
+    const root = roots.get(id) ?? null;
     push("d_p1_records", {
       record_id: id,
       title: record.title,

@@ -40,6 +40,21 @@ function withLibrary<T>(body: (library: Library, path: string) => T, options = {
 }
 
 describe("T-10 只追加", () => {
+  test("新编号跳过当前记录和作废事件用过的编号", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      expect(library.nextRecordId()).toBe("r4");
+      const record = baseScenario().find((event) => event.type === "record_created");
+      if (record?.type !== "record_created") throw new Error("没有记录");
+      library.appendEvents([{ ...record, payload: { ...record.payload, record_id: "r5" } }]);
+      const seq = library.state.seq;
+      library.ledger.addVoided([seq], seq);
+      library.reload(seq);
+      expect(library.state.records.has("r5")).toBe(false);
+      expect(library.nextRecordId()).toBe("r6");
+    });
+  });
+
   test("事件、原文、作废、调用、读写集、回执都不许改、不许删", () => {
     withLibrary((library) => {
       library.appendEvents(baseScenario());
@@ -89,6 +104,51 @@ describe("T-11 写入原子", () => {
 });
 
 describe("T-12 / T-13 重放、快照与自检", () => {
+  test("快照后还有事件：恢复最新文字索引，之后写入和失败回滚仍保持一致", () => {
+    const { path, cleanup } = tempDir();
+    const first = Library.open(path, { snapshotEvery: Number.MAX_SAFE_INTEGER });
+    const indexes = (library: Library) => ({ titles: library.state.titles.entries(), abbreviations: library.state.abbreviations.entries(), search: library.state.search.entries() });
+    try {
+      first.appendEvents(baseScenario());
+      first.snapshot();
+      first.appendEvents(advancedScenario());
+      const expected = indexes(first);
+      const seq = first.state.seq;
+      // 模拟进程退出前没存新快照，磁盘已有快照之后的事件。
+      first.ledger.close();
+      const restored = Library.open(path);
+      try {
+        expect(restored.state.seq).toBe(seq);
+        expect(restored.state.textIndexed).toBe(true);
+        expect(indexes(restored)).toEqual(expected);
+        const revision: NewEvent = { type: "content_revised", actor: "agent:test", at: "2026-10-26T00:00:00Z", payload: { record_id: "r2", aspect: "detail", value: "CPU（中央处理器）的恢复后正文。" } };
+        restored.appendEvents([revision]);
+        expect([...restored.state.abbreviations.get("CPU")]).toEqual(["r2"]);
+        const beforeFailure = indexes(restored);
+        expect(() => restored.appendEvents([{ ...revision, payload: { ...revision.payload, value: "失败的正文。" } }], { failAfter: "apply" })).toThrow("注入的失败");
+        expect(indexes(restored)).toEqual(beforeFailure);
+        expect(restored.verify().ok).toBe(true);
+      } finally {
+        restored.close();
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("重放游标按序号范围读取；提前结束后还能再次读取和追加", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      expect([...library.ledger.iterateEvents(1, 3)]).toEqual(library.ledger.readEvents(1, 3));
+      for (const event of library.ledger.iterateEvents()) {
+        expect(event.seq).toBe(1);
+        break;
+      }
+      library.appendEvents(advancedScenario());
+      expect([...library.ledger.iterateEvents()]).toEqual(library.readEvents());
+    });
+  });
+
   test("同一批事件，关掉重开（走快照）与从头重放的摘要相同", () => {
     const { path, cleanup } = tempDir();
     try {
@@ -117,6 +177,18 @@ describe("T-12 / T-13 重放、快照与自检", () => {
       expect(report.ok).toBe(false);
       expect(report.mismatches.map((item) => item.table)).toEqual(["d_p1_records"]);
       expect(report.mismatches[0]?.buckets.length).toBe(1);
+    });
+  });
+
+  test("内存父指针被改成环：自检报告不一致，仍能从账本恢复", () => {
+    withLibrary((library) => {
+      library.appendEvents(baseScenario());
+      const root = library.state.records.get("r1");
+      if (root === undefined) throw new Error("没有 r1");
+      root.parent = "r2";
+      expect(library.verify().ok).toBe(false);
+      library.reload();
+      expect(library.verify().ok).toBe(true);
     });
   });
 

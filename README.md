@@ -42,7 +42,7 @@ bun test
 bun run typecheck
 ```
 
-当前进度：**M0–M12 已完成；M13 交付了 T-99 清单与可自动化部分，人工实地测试待跑**。
+当前进度：**M0–M14 和后端重写已完成；前端接入后端与 T-99 人工实地测试仍待完成**。后端当前代码与验收记录见 [WORKLOG.md](WORKLOG.md)。下面是历史里程碑：
 
 - M0：仓库骨架、`shared/layout.json`、全部错误码（T-60）
 - M1：`shared/text.ts` 文字处理（计数与字宽、切句、规范化、引文查找、机械抽取、指纹；T-01–T-06）
@@ -59,7 +59,15 @@ bun run typecheck
 - M12：`spring` 命令入口（setup/serve/web/mcp/guide/check/backup/export/<操作>）、单文件编译（T-95）、
   `bun run build`、GitHub Release 工作流
 
-之后按实现方案第 8 节（M0–M13）逐个里程碑做，每个里程碑在单独分支上提交。
+当前后端按[代码改进方案](docs/design/2026-10-26-代码改进方案.md)组织：`engine/` 管内存状态与唯一写入口，`persist/` 管 SQLite 账本与快照，`rules/` 管检查，`ops/` 管操作，`server/` 管常驻服务、CLI 与 MCP。批量重放逐条读取事件，结束后一次构建文字索引。
+
+```text
+bun run build
+dist/spring setup
+dist/spring trees "{}"
+```
+
+Windows 上可执行文件是 `dist/spring.exe`。首次调用自动拉起常驻服务；库目录可用 `SPRING_HOME` 指定，Agent 写入前需配置 `SPRING_MODEL`。
 
 ## 设计文档阅读顺序
 
@@ -81,7 +89,7 @@ bun run typecheck
 
 ## 远程仓库与协作
 
-- 正式副本在 GitHub：<https://github.com/IsacBieber/info-spring-rewrite>（私有）。**以远程为准**；Windows 本地这份只用于查看和预览，要用先 `git pull`，不要两边同时改。
+- 正式远程在 GitHub：<https://github.com/IsacBieber/info-spring-rewrite>（私有）。**后端重写与性能优化在 `m14-hardening` 分支**，拉取时指定该分支；不要两边同时改。
 - 默认分支 `main`。每个里程碑一个分支、一个 PR（实现方案第 9 节）；PR 说明里列规则编号和测试编号，模板见 `.github/pull_request_template.md`。
 - 服务器首次 clone 私有仓库需要读权限：配一把 SSH 部署密钥，或用带 `repo` 权限的访问令牌。
 

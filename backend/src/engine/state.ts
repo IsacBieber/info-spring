@@ -137,6 +137,48 @@ export class Index {
 
 const EMPTY: ReadonlySet<string> = new Set();
 
+/**
+ * 检索用的倒排索引：二元组 → 记录。记录在这里换成整数序号（第一次出现时分配，之后不变），
+ * 打分时就能把分数累加进数组，而不是一个以编号为键的 Map（一次检索要累加几十万次）。
+ */
+export class GramIndex {
+  private readonly postings = new Map<string, Set<number>>();
+  private readonly ordinals = new Map<string, number>();
+  private readonly ids: string[] = [];
+  /** 分配过的序号个数（打分数组的长度）。 */
+  get size(): number {
+    return this.ids.length;
+  }
+  idOf(ordinal: number): string {
+    return this.ids[ordinal] ?? "";
+  }
+  add(gram: string, id: string): void {
+    let ordinal = this.ordinals.get(id);
+    if (ordinal === undefined) this.ordinals.set(id, (ordinal = this.ids.push(id) - 1));
+    let set = this.postings.get(gram);
+    if (set === undefined) this.postings.set(gram, (set = new Set()));
+    set.add(ordinal);
+  }
+  delete(gram: string, id: string): void {
+    const ordinal = this.ordinals.get(id);
+    const set = this.postings.get(gram);
+    if (ordinal === undefined || set === undefined) return;
+    set.delete(ordinal);
+    if (set.size === 0) this.postings.delete(gram);
+  }
+  get(gram: string): ReadonlySet<number> {
+    return this.postings.get(gram) ?? EMPTY_ORDINALS;
+  }
+  /** 排好序的全部内容（测试比较用）。 */
+  entries(): Array<[string, string[]]> {
+    return [...this.postings.entries()]
+      .map(([gram, set]): [string, string[]] => [gram, [...set].map((ordinal) => this.idOf(ordinal)).sort()])
+      .sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
+  }
+}
+
+const EMPTY_ORDINALS: ReadonlySet<number> = new Set();
+
 export interface ReviewState {
   readonly runs: Map<string, EventOf<"run_started">>;
   /** 按提出顺序。 */
@@ -179,7 +221,9 @@ export interface LibraryState {
   /** 缩写 → 有效记录里把它解释过的记录（C13）。 */
   readonly abbreviations: Index;
   /** 检索：字符二元组 → 记录（R11、P1）。含被取代的记录，查询时再按有效性筛。 */
-  readonly search: Index;
+  readonly search: GramIndex;
+  /** 标题、缩写、检索三个文字索引是否在随事件维护（批量重放时为假，结束后一次建好：buildTextIndexes）。 */
+  textIndexed: boolean;
   readonly notes: Map<string, NoteState>;
   readonly folders: Map<string, FolderState>;
   readonly review: ReviewState;
@@ -203,7 +247,8 @@ export function createState(): LibraryState {
     rangesBySource: new Index(),
     titles: new Index(),
     abbreviations: new Index(),
-    search: new Index(),
+    search: new GramIndex(),
+    textIndexed: true,
     notes: new Map(),
     folders: new Map(),
     review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set(), watch: new Map() },
@@ -215,16 +260,32 @@ export function isRoot(record: RecordState): boolean {
   return record.parent === null && (record.goal !== null || record.progress !== null);
 }
 
-/** P5：沿父指针走到顶；顶上是根就是它，否则是游离（null）。 */
-export function rootOf(state: LibraryState, recordId: string): string | null {
-  const seen = new Set<string>();
-  let cursor = state.records.get(recordId);
-  while (cursor !== undefined && !seen.has(cursor.id)) {
-    seen.add(cursor.id);
-    if (cursor.parent === null) return isRoot(cursor) ? cursor.id : null;
-    cursor = state.records.get(cursor.parent);
+/** 全库每条记录所在的根（不在任何树里为 null）：一次遍历，沿父链走过的都记住，O(记录数)。 */
+export function allRoots(state: LibraryState): Map<string, string | null> {
+  const roots = new Map<string, string | null>();
+  for (const start of state.records.values()) {
+    if (roots.has(start.id)) continue;
+    const chain: string[] = [];
+    let cursor: RecordState | undefined = start;
+    let root: string | null = null;
+    while (cursor !== undefined) {
+      const known = roots.get(cursor.id);
+      if (known !== undefined) {
+        root = known;
+        break;
+      }
+      // 先标记正在走的记录；若内存损坏形成环，再遇到它就按游离处理，避免自检卡死。
+      roots.set(cursor.id, null);
+      chain.push(cursor.id);
+      if (cursor.parent === null) {
+        root = isRoot(cursor) ? cursor.id : null;
+        break;
+      }
+      cursor = state.records.get(cursor.parent);
+    }
+    for (const id of chain) roots.set(id, root);
   }
-  return null;
+  return roots;
 }
 
 /** S2：当前内容版本最近一次判断为“一致”，且判断者不是这一版的作者。 */
@@ -275,7 +336,14 @@ export function reindex(state: LibraryState, id: string, before: IndexedForm, af
     if (after.title !== null) state.titles.add(after.title, id);
   }
   for (const abbreviation of before.abbreviations) if (!after.abbreviations.includes(abbreviation)) state.abbreviations.delete(abbreviation, id);
-  for (const abbreviation of after.abbreviations) state.abbreviations.add(abbreviation, id);
+  for (const abbreviation of after.abbreviations) if (!before.abbreviations.includes(abbreviation)) state.abbreviations.add(abbreviation, id);
   for (const gram of before.grams) if (!after.grams.has(gram)) state.search.delete(gram, id);
-  for (const gram of after.grams) state.search.add(gram, id);
+  for (const gram of after.grams) if (!before.grams.has(gram)) state.search.add(gram, id);
+}
+
+/** 一次建好全部文字索引（批量重放、快照恢复之后）。调用时这三个索引应是空的。 */
+export function buildTextIndexes(state: LibraryState): void {
+  const empty = indexedForm(undefined);
+  for (const record of state.records.values()) reindex(state, record.id, empty, indexedForm(record));
+  state.textIndexed = true;
 }

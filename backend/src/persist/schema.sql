@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS events (
   payload TEXT NOT NULL                 -- JSON
 );
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+-- 编号永不复用（含作废事件里的编号）：按历史编号查，避免每次创建都解析该类事件的全部 JSON。
+CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(json_extract(payload, '$.record_id')) WHERE type = 'record_created';
+CREATE INDEX IF NOT EXISTS idx_events_relation_id ON events(json_extract(payload, '$.relation_id')) WHERE type = 'relation_added';
+CREATE INDEX IF NOT EXISTS idx_events_proposal_id ON events(json_extract(payload, '$.proposal_id')) WHERE type = 'proposal_submitted';
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events 只追加：不许 UPDATE'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events

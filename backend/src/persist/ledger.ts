@@ -142,6 +142,13 @@ export class Ledger {
     return (this.db.query("SELECT * FROM events WHERE seq > ? AND seq <= ? ORDER BY seq").all(afterSeq, upToSeq) as EventRow[]).map(toStored);
   }
 
+  /** 重放逐条读取，避免把百万条事件及解析后的 payload 同时留在内存里。 */
+  *iterateEvents(afterSeq = 0, upToSeq = Number.MAX_SAFE_INTEGER): Generator<StoredEvent> {
+    for (const row of this.db.query("SELECT * FROM events WHERE seq > ? AND seq <= ? ORDER BY seq").iterate(afterSeq, upToSeq)) {
+      yield toStored(row as EventRow);
+    }
+  }
+
   readSources(): StoredSource[] {
     return this.db.query("SELECT source_id, kind, locator, text, previous_source_id FROM sources ORDER BY source_id").all() as StoredSource[];
   }
@@ -251,6 +258,10 @@ export class Ledger {
   /** 序号不超过 seq 的最近一个快照。 */
   snapshotAtOrBefore(seq: number): { seq: number; digest: string; state: Uint8Array } | null {
     return this.db.query("SELECT seq, digest, state FROM snapshots WHERE seq <= ? ORDER BY seq DESC LIMIT 1").get(seq) as { seq: number; digest: string; state: Uint8Array } | null;
+  }
+
+  latestSnapshotSeq(): number {
+    return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM snapshots").get() as { seq: number }).seq;
   }
 
   /** 撤回会让某个序号之后的快照失效（它们含有作废事件的效果）。 */

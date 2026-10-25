@@ -11,7 +11,7 @@ import { Ledger, type StoredSource } from "../persist/ledger";
 import { apply } from "./apply";
 import { diffDigests, digestState, type TableDigest } from "./digest";
 import { restoreState, serializeState } from "./snapshot";
-import { createState, type LibraryState } from "./state";
+import { buildTextIndexes, createState, type LibraryState } from "./state";
 import { renderViews, type Views } from "./views";
 
 export interface ReadRef {
@@ -50,7 +50,7 @@ export class Library {
   private constructor(readonly ledger: Ledger, options: LibraryOptions) {
     this.snapshotEvery = options.snapshotEvery ?? 10_000;
     this.current = this.load();
-    this.lastSnapshotSeq = this.ledger.snapshotAtOrBefore(Number.MAX_SAFE_INTEGER)?.seq ?? 0;
+    this.lastSnapshotSeq = this.ledger.latestSnapshotSeq();
   }
 
   static open(path: string, options: LibraryOptions = {}): Library {
@@ -81,16 +81,18 @@ export class Library {
   /** 从 afterSeq 的快照（没有就从空状态）接着套用之后的事件，跳过作废的。 */
   private replayFrom(start: LibraryState, voided: ReadonlySet<number>): LibraryState {
     const state = start;
-    for (const stored of this.ledger.readEvents(state.seq)) {
+    state.textIndexed = false; // 文字索引只给查询用，重放完再一次建好，比逐条维护快得多
+    for (const stored of this.ledger.iterateEvents(state.seq)) {
       if (!voided.has(stored.seq)) apply(state, this.typed(stored));
       state.seq = stored.seq;
     }
+    buildTextIndexes(state);
     return state;
   }
 
   private load(beforeSeq = Number.MAX_SAFE_INTEGER): LibraryState {
     const snapshot = this.ledger.snapshotAtOrBefore(beforeSeq);
-    const start = snapshot === null ? createState() : restoreState(snapshot.state, (id) => this.ledger.sourceText(id) ?? "");
+    const start = snapshot === null ? createState() : restoreState(snapshot.state, (id) => this.ledger.sourceText(id) ?? "", { deferTextIndexes: true });
     return this.replayFrom(start, this.ledger.voided());
   }
 

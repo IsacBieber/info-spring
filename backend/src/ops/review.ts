@@ -8,7 +8,7 @@
  */
 import { JudgmentInputSchema, ReviewSubmitSchema, type ErrorDetail, type JudgmentInput } from "../../../shared/schema/requests";
 import { findQuote, sentenceSpans, textWidth } from "../../../shared/text";
-import { childrenOf, isRoot, rootOf, type KeyPoint, type LibraryState, type RecordState } from "../engine/state";
+import { allRoots, childrenOf, isRoot, type KeyPoint, type LibraryState, type RecordState } from "../engine/state";
 import type { RunRow } from "../persist/ledger";
 import { errorDetail } from "../rules/registry";
 import { issueToken, type OpContext } from "./context";
@@ -37,8 +37,9 @@ export function checklist(state: LibraryState, scope: readonly string[] | "全�
   for (const root of scope === "全库" ? roots : scope) visit(root);
   if (scope === "全库") {
     // 游离记录：从它所在的最高一级开始先序展开
+    const rootIds = allRoots(state);
     for (const record of [...state.records.values()].sort((left, right) => (left.id < right.id ? -1 : 1))) {
-      if (seen.has(record.id) || rootOf(state, record.id) !== null) continue;
+      if (seen.has(record.id) || rootIds.get(record.id) !== null) continue;
       let top = record;
       for (let parent = state.records.get(top.parent ?? ""); parent !== undefined && !seen.has(parent.id); parent = state.records.get(parent.parent ?? "")) top = parent;
       visit(top.id);
@@ -76,7 +77,8 @@ export function start(ctx: OpContext, scope: readonly string[] | "全库" = "全
     const record = library.state.records.get(id);
     return record !== undefined && isRoot(record);
   });
-  const orphans = list.filter((id) => rootOf(library.state, id) === null);
+  const rootIds = allRoots(library.state);
+  const orphans = list.filter((id) => rootIds.get(id) === null);
   return { ok: true, run: { run_id: runId, scope, base_seq: baseSeq, finished: false, resumed: false }, entry: { roots, orphans } };
 }
 

@@ -14,6 +14,7 @@ import { prepare, read, trees } from "../../src/ops/read";
 import { queue } from "../../src/ops/queue";
 import { next, start, submit } from "../../src/ops/review";
 import { Library as Store } from "../../src/engine/library";
+import { Ledger } from "../../src/persist/ledger";
 import { commit } from "../../src/ops/write";
 import { makeRandom } from "../fixtures/scenario";
 import { asAgent, asUser, ctxOf } from "../store/helpers";
@@ -24,7 +25,7 @@ const EVENTS = Number(process.argv[4] ?? 1_000_000);
 const AT = "2026-10-26T20:00:00+08:00";
 
 const LIMITS: Readonly<Record<string, number>> = {
-  "服务启动（打开库 + 分段校验）": 2000,
+  "服务启动（快照 + 增量恢复）": 2000,
   "read（1 条）": 5,
   trees: 5,
   "prepare（含候选位置）": 20,
@@ -48,7 +49,7 @@ function time<T>(label: string, body: () => T, results: Map<string, number>, rep
   return value as T;
 }
 
-function build(store: Store): void {
+function build(store: Store): NewEvent[] {
   const batch: NewEvent[] = [];
   const flush = (): void => {
     if (batch.length === 0) return;
@@ -88,11 +89,15 @@ function build(store: Store): void {
   }
   flush();
   const remaining = EVENTS - store.eventCount();
+  const tail: NewEvent[] = [];
   for (let index = 0; index < remaining; index += 1) {
-    push({ type: "content_revised", actor: "agent:writer", at: AT, payload: { record_id: `r${Math.floor(random() * RECORDS)}`, aspect: "detail", value: `${text(100)}。${text(100)}。` } });
+    const event: NewEvent = { type: "content_revised", actor: "agent:writer", at: AT, payload: { record_id: `r${Math.floor(random() * RECORDS)}`, aspect: "detail", value: `${text(100)}。${text(100)}。` } };
+    if (index >= remaining - 1000) tail.push(event);
+    else push(event);
     if (index % 100_000 === 0 && index > 0) console.log(`  已写 ${store.eventCount() + batch.length} 条事件`);
   }
   flush();
+  return tail;
 }
 
 function main(): void {
@@ -103,11 +108,18 @@ function main(): void {
     console.log(`造库：${RECORDS} 条记录、${RELATIONS} 条关系、${EVENTS} 条事件……`);
     const buildStarted = performance.now();
     const builder = Store.open(path);
-    build(builder);
+    const tail = build(builder);
     builder.close();
+    // 快照之后保留 1000 条新事件，启动必须恢复它们（测试方案第 11 节）。
+    const ledger = Ledger.open(path);
+    try {
+      ledger.transaction(() => ledger.appendEvents(tail));
+    } finally {
+      ledger.close();
+    }
     console.log(`造库用了 ${((performance.now() - buildStarted) / 1000).toFixed(1)} s\n`);
 
-    const store = time("服务启动（打开库 + 分段校验）", () => Store.open(path), results);
+    const store = time("服务启动（快照 + 增量恢复）", () => Store.open(path), results);
     time("read（1 条）", () => read(asAgent(store, "agent:test", AT), { ids: ["r1234"], include_sources: false }), results, 20);
     time("trees", () => trees(asAgent(store, "agent:test", AT)), results, 20);
     time("prepare（含候选位置）", () => prepare(asAgent(store, "agent:test", AT), { title: "记录苹果实验", purpose: "实验预热收敛", key_points: ["冷启动没有测"] }), results, 10);
@@ -128,12 +140,13 @@ function main(): void {
     // 评审队列：1000 处改动
     for (let index = 0; index < 10; index += 1) {
       const ids = Array.from({ length: 100 }, (_, offset) => `r${2000 + index * 100 + offset}`);
-      const token = store.issueToken(ids.map((id) => ({ record_id: id, semantic_version: store.semanticVersion(id) ?? 0 })), AT);
+      const token = store.issueToken(["r0", ...ids].map((id) => ({ record_id: id, semantic_version: store.semanticVersion(id) ?? 0 })), AT);
       const result = submit(asAgent(store, "agent:reviewer"), { run_id: runId, tokens: [token], proposals: ids.map((id) => ({ op: { op: "move", target: id, parent: "r0" }, summary: `把 ${id} 挪到 r0 下`, reason: "归类", cites: [{ source: "s1", quote: "第1句" }] })) });
       if (!result.ok) throw new Error(JSON.stringify(result.errors.slice(0, 2)));
     }
     time("评审队列（1000 条改动）", () => queue(asUser(store)), results);
-    time("从头全量重放", () => store.verify(), results);
+    const report = time("从头全量重放", () => store.verify(), results);
+    if (!report.ok) throw new Error(`重放结果不一致：${JSON.stringify(report.mismatches)}`);
     store.close();
   } catch (caught) {
     console.error("出错：", caught);
@@ -144,6 +157,10 @@ function main(): void {
     } catch {
       // Windows 上库文件可能还被占着；临时目录留着无妨
     }
+  }
+  if (process.exitCode) {
+    console.error("\n性能验收未完成。");
+    return;
   }
   const failed = [...results.entries()].filter(([label, value]) => value > (LIMITS[label] ?? Number.POSITIVE_INFINITY));
   if (failed.length > 0) {
