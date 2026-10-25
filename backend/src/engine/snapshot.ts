@@ -4,7 +4,7 @@
  */
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { EventOf } from "../../../shared/schema/event-schemas";
-import { createState, type FolderState, type LibraryState, type NoteState, type QuoteRange, type RecordState, type Relation } from "./state";
+import { createState, indexedForm, reindex, type FolderState, type LibraryState, type NoteState, type QuoteRange, type RecordState, type Relation } from "./state";
 
 interface SnapshotData {
   readonly version: 1;
@@ -68,7 +68,12 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
     }
   }
   for (const source of data.sources) state.sources.set(source.id, { ...source, text: sourceText(source.id) });
-  for (const [key, range] of data.quoteRanges) state.quoteRanges.set(key, range);
+  for (const [key, range] of data.quoteRanges) {
+    state.quoteRanges.set(key, range);
+    state.rangesBySource.add(range.source_id, key);
+  }
+  const empty = indexedForm(undefined);
+  for (const record of state.records.values()) reindex(state, record.id, empty, indexedForm(record));
   for (const note of data.notes) state.notes.set(note.id, note);
   for (const folder of data.folders) state.folders.set(folder.id, folder);
   for (const run of data.review.runs) state.review.runs.set(run.payload.run_id, run);

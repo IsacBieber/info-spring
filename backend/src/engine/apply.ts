@@ -10,7 +10,7 @@ import type { StoredEvent } from "../../../shared/schema/events";
 import { findQuote } from "../../../shared/text";
 import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "../domain/matrix";
 import { updateEvidence } from "./evidence";
-import { type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
+import { indexedForm, reindex, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
 
 function must(state: LibraryState, recordId: string): RecordState {
   const record = state.records.get(recordId);
@@ -34,7 +34,14 @@ function reindexCites(state: LibraryState, record: RecordState, before: Readonly
   const after = citedSources(record);
   for (const source of before) if (!after.has(source)) state.citers.delete(source, record.id);
   for (const source of after) state.citers.add(source, record.id);
-  for (const [key, range] of state.quoteRanges) if (range.record_id === record.id) state.quoteRanges.delete(key);
+  // 先去掉这条记录原有的全部区间（它们只可能挂在改前引过的原文下），再按现在的结论重建
+  for (const source of before) {
+    for (const key of [...state.rangesBySource.get(source)]) {
+      if (state.quoteRanges.get(key)?.record_id !== record.id) continue;
+      state.quoteRanges.delete(key);
+      state.rangesBySource.delete(source, key);
+    }
+  }
   if (!record.valid) return; // 被取代的记录：区间移除
   for (const keyPoint of record.keyPoints) {
     if (keyPoint.cite === undefined) continue;
@@ -42,6 +49,7 @@ function reindexCites(state: LibraryState, record: RecordState, before: Readonly
     if (text === undefined) continue;
     const found = findQuote(text, keyPoint.cite.quote);
     if (found.kind !== "found") continue;
+    state.rangesBySource.add(keyPoint.cite.source_id, `${record.id}:${keyPoint.kp_id}`);
     state.quoteRanges.set(`${record.id}:${keyPoint.kp_id}`, {
       source_id: keyPoint.cite.source_id,
       start: found.originalStart,
@@ -174,6 +182,7 @@ function createRecord(state: LibraryState, event: EventOf<"record_created">): vo
   if (record.parent !== null) state.children.add(record.parent, record.id);
   if (payload.root_state !== undefined) setBasis(state, record, payload.root_state.basis);
   reindexCites(state, record, new Set());
+  reindex(state, record.id, indexedForm(undefined), indexedForm(record));
   touch(state, record.parent, event.seq);
 }
 
@@ -269,7 +278,9 @@ export function apply(state: LibraryState, event: TypedEvent): void {
     case "content_revised": {
       const record = must(state, event.payload.record_id);
       const before = citedSources(record);
+      const indexed = indexedForm(record);
       revise(record, event.payload.aspect, event.payload.value ?? null, event.actor);
+      reindex(state, record.id, indexed, indexedForm(record));
       record.semantic += 1;
       record.content += 1;
       record.contentAuthor = event.actor;
@@ -298,6 +309,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       const old = must(state, event.payload.old_id);
       const replacement = must(state, event.payload.new_id);
       const before = citedSources(old);
+      const indexed = indexedForm(old);
       old.valid = false;
       old.supersededBy = replacement.id;
       old.semantic += 1;
@@ -306,6 +318,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       touch(state, replacement.id, seq);
       for (const child of event.payload.children) touch(state, child.child_id, seq);
       reindexCites(state, old, before);
+      reindex(state, old.id, indexed, indexedForm(old));
       centers = [old.id, replacement.id];
       recount.add(old.id);
       for (const partner of contradictionPartners(state, old.id)) recount.add(partner);

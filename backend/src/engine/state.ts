@@ -5,6 +5,7 @@
  * 另建几个反向索引，让“X 的父、子、被支持者、矛盾方、引用者”都能直接取到（变化矩阵的六个方向）。
  */
 import type { EventOf } from "../../../shared/schema/event-schemas";
+import { bigrams, explainedAbbreviations, normalizeText } from "../../../shared/text";
 
 export interface Cite {
   readonly source_id: string;
@@ -126,6 +127,10 @@ export class Index {
   get(key: string): ReadonlySet<string> {
     return this.map.get(key) ?? EMPTY;
   }
+  /** 排好序的全部内容（测试比较用）。 */
+  entries(): Array<[string, string[]]> {
+    return [...this.map.entries()].map(([key, values]): [string, string[]] => [key, [...values].sort()]).sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
+  }
 }
 
 const EMPTY: ReadonlySet<string> = new Set();
@@ -158,6 +163,14 @@ export interface LibraryState {
   readonly evidenceChildren: Index;
   /** P9：只含有效记录的引文区间，键是“记录:结论”。 */
   readonly quoteRanges: Map<string, QuoteRange>;
+  /** 原文 → 引了它的区间的键（C8“引了重叠的原文”）。 */
+  readonly rangesBySource: Index;
+  /** 规范化标题 → 有效记录（C8“标题相同”）。 */
+  readonly titles: Index;
+  /** 缩写 → 有效记录里把它解释过的记录（C13）。 */
+  readonly abbreviations: Index;
+  /** 检索：字符二元组 → 记录（R11、P1）。含被取代的记录，查询时再按有效性筛。 */
+  readonly search: Index;
   readonly notes: Map<string, NoteState>;
   readonly folders: Map<string, FolderState>;
   readonly review: ReviewState;
@@ -177,6 +190,10 @@ export function createState(): LibraryState {
     citers: new Index(),
     evidenceChildren: new Index(),
     quoteRanges: new Map(),
+    rangesBySource: new Index(),
+    titles: new Index(),
+    abbreviations: new Index(),
+    search: new Index(),
     notes: new Map(),
     folders: new Map(),
     review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set() },
@@ -218,4 +235,37 @@ export function childrenOf(state: LibraryState, recordId: string): RecordState[]
       return record === undefined ? [] : [record];
     })
     .sort((left, right) => left.positionSeq - right.positionSeq || (left.id < right.id ? -1 : 1));
+}
+
+/** 一条记录的全部正文文字（检索、C13 用）。 */
+export function recordText(record: Pick<RecordState, "title" | "purpose" | "keyPoints" | "detail">): string {
+  return [record.title, record.purpose, ...record.keyPoints.map((keyPoint) => keyPoint.text), record.detail].join("\n");
+}
+
+/** 记录在“标题、缩写、检索”三个索引里的样子；改记录前后各取一次，差多少改多少。 */
+export interface IndexedForm {
+  readonly title: string | null;
+  readonly abbreviations: readonly string[];
+  readonly grams: ReadonlySet<string>;
+}
+
+export function indexedForm(record: RecordState | undefined): IndexedForm {
+  if (record === undefined) return { title: null, abbreviations: [], grams: new Set() };
+  const text = recordText(record);
+  return {
+    title: record.valid ? normalizeText(record.title) : null,
+    abbreviations: record.valid ? explainedAbbreviations(text) : [],
+    grams: bigrams(text),
+  };
+}
+
+export function reindex(state: LibraryState, id: string, before: IndexedForm, after: IndexedForm): void {
+  if (before.title !== after.title) {
+    if (before.title !== null) state.titles.delete(before.title, id);
+    if (after.title !== null) state.titles.add(after.title, id);
+  }
+  for (const abbreviation of before.abbreviations) if (!after.abbreviations.includes(abbreviation)) state.abbreviations.delete(abbreviation, id);
+  for (const abbreviation of after.abbreviations) state.abbreviations.add(abbreviation, id);
+  for (const gram of before.grams) if (!after.grams.has(gram)) state.search.delete(gram, id);
+  for (const gram of after.grams) state.search.add(gram, id);
 }

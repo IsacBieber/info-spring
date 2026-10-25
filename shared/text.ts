@@ -690,3 +690,48 @@ function canonicalJson(value: unknown): string {
 function sha256Hex(input: string): string {
   return new Bun.CryptoHasher("sha256").update(input, "utf8").digest("hex");
 }
+
+// ---------------------------------------------------------------------------
+// C11 链接、C13 缩写的解释、检索用的字符二元组
+// ---------------------------------------------------------------------------
+
+/** C11 的链接：`[[记录编号]]`。 */
+export function recordLinks(text: string): Set<string> {
+  const links = new Set<string>();
+  for (const match of text.matchAll(/\[\[([^[\]\s]+)\]\]/gu)) {
+    const id = match[1];
+    if (id !== undefined) links.add(id);
+  }
+  return links;
+}
+
+const STANDALONE_ABBREVIATION = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9]+(?![A-Za-z0-9_])/gu;
+
+/** 文字里的大写缩写（2.6）。`[[记录编号]]` 是链接不是缩写，先去掉；前后紧挨字母数字的不算独立的词。 */
+export function abbreviationsIn(text: string): string[] {
+  return [...text.replace(/\[\[[^[\]\s]+\]\]/gu, " ").matchAll(STANDALONE_ABBREVIATION)].map((match) => match[0]);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/** C13：文字里有没有某一句把缩写紧跟括号解释过。 */
+export function explainedIn(text: string, abbreviation: string): boolean {
+  const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(abbreviation)}\\s*[（(]`, "u");
+  return splitSentences(text).some((sentence) => pattern.test(sentence));
+}
+
+/** 一段文字解释过的全部缩写。 */
+export function explainedAbbreviations(text: string): string[] {
+  return [...new Set(abbreviationsIn(text))].filter((abbreviation) => explainedIn(text, abbreviation));
+}
+
+/** 检索用：规范化后的字符二元组集合（R11、P1）。只有一个字时用这个字本身。 */
+export function bigrams(text: string): Set<string> {
+  const chars = Array.from(normalizeText(text)).filter((char) => char.trim().length > 0);
+  const grams = new Set<string>();
+  for (let index = 0; index + 1 < chars.length; index += 1) grams.add(`${chars[index] ?? ""}${chars[index + 1] ?? ""}`);
+  if (grams.size === 0) for (const char of chars) grams.add(char);
+  return grams;
+}
