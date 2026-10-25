@@ -5,6 +5,7 @@
 import type { Store } from "../store/store";
 import { orphanRecords, readingPath } from "../domain/derived/reading";
 import { searchIndex } from "../search/index";
+import { notePlainText } from "../notes/notes";
 import { extractAbbreviations, normalizeText, textWidth } from "../../../shared/text";
 
 export interface ReadToken {
@@ -268,7 +269,7 @@ export function read(
 // ---------------------------------------------------------------------------
 
 export interface SearchHitView {
-  readonly kind: "record" | "source";
+  readonly kind: "record" | "source" | "note";
   readonly id: string;
   readonly title: string;
   readonly snippet: string;
@@ -294,6 +295,16 @@ export function search(store: Store, query: string, at: string, limit = 20): Sea
         id: hit.doc_id,
         title: String(row["title"] ?? ""),
         snippet: String(row["purpose"] ?? ""),
+        score: hit.score,
+      });
+    } else if (hit.doc_kind === "note") {
+      const row = store.getRow("d_notes", "note_id = ?", [hit.doc_id]);
+      if (row === null) continue;
+      hits.push({
+        kind: "note",
+        id: hit.doc_id,
+        title: String(row["title"] ?? ""),
+        snippet: notePlainText(String(row["blocks"] ?? "[]")).slice(0, 120),
         score: hit.score,
       });
     } else if (hit.doc_kind === "source") {
@@ -401,9 +412,31 @@ function readingAncestors(store: Store, recordId: string): string[] {
 // note / queue（数据在 M8/M7；先给空结果，接口先定下来）
 // ---------------------------------------------------------------------------
 
-export function note(store: Store, noteId: string | null): { note_id: string | null; text: string } {
-  void store;
-  return { note_id: noteId, text: "" };
+export interface NoteView {
+  readonly note_id: string;
+  readonly title: string;
+  readonly folder_id: string;
+  readonly rev: number;
+  readonly trashed: boolean;
+  readonly text: string;
+}
+
+export function note(store: Store, noteId: string | null): { notes: NoteView[] } {
+  const rows = (
+    noteId === null
+      ? store.db.query("SELECT * FROM d_notes ORDER BY note_id").all()
+      : store.db.query("SELECT * FROM d_notes WHERE note_id = ?").all(noteId)
+  ) as Array<Record<string, unknown>>;
+  return {
+    notes: rows.map((row) => ({
+      note_id: String(row["note_id"] ?? ""),
+      title: String(row["title"] ?? ""),
+      folder_id: String(row["folder_id"] ?? ""),
+      rev: Number(row["rev"] ?? 0),
+      trashed: Number(row["trashed"] ?? 0) === 1,
+      text: notePlainText(String(row["blocks"] ?? "[]")),
+    })),
+  };
 }
 
 export function queue(): { proposals: [] } {

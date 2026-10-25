@@ -207,6 +207,20 @@ CREATE TABLE IF NOT EXISTS search_index (
 );
 CREATE INDEX IF NOT EXISTS idx_search_doc ON search_index(doc_kind, doc_id);
 
+-- 笔记与文件夹（M8；笔记不是记录）
+CREATE TABLE IF NOT EXISTS d_notes (
+  note_id   TEXT PRIMARY KEY,
+  folder_id TEXT NOT NULL,
+  title     TEXT NOT NULL,
+  blocks    TEXT NOT NULL,
+  rev       INTEGER NOT NULL,
+  trashed   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS d_folders (
+  folder_id TEXT PRIMARY KEY,
+  name      TEXT NOT NULL,
+  parent_id TEXT
+);
 -- 复核运行（F1–F4、F12）：同一时间只有一次未结束的复核；结束只改这一行，不是事件
 CREATE TABLE IF NOT EXISTS review_runs (
   run_id       TEXT PRIMARY KEY,

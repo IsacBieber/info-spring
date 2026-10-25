@@ -42,7 +42,7 @@ bun test
 bun run typecheck
 ```
 
-当前进度：**M0–M7 已完成**。
+当前进度：**M0–M8 已完成**。
 
 - M0：仓库骨架、`shared/layout.json`、全部错误码（T-60）
 - M1：`shared/text.ts` 文字处理（计数与字宽、切句、规范化、引文查找、机械抽取、指纹；T-01–T-06）
@@ -52,6 +52,7 @@ bun run typecheck
 - M5：读操作（trees/path/read/search/prepare/note/queue）、二元组搜索索引、候选位置（初值权重；T-40、T-41）
 - M6：复核流程（start/next/go/submit/status/finish）、分块、判断验收、改动的提交；T-50–T-53
 - M7：评审队列（状态/分组/依赖）、决定（接受/拒绝/修改后接受/整组接受/二选一）、回滚与时间线；T-54–T-58
+- M8：笔记与文件夹（8 种事件、块转纯文字、回收站与恢复、保存冲突、进搜索索引；T-45）
 
 之后按实现方案第 8 节（M0–M13）逐个里程碑做，每个里程碑在单独分支上提交。
 

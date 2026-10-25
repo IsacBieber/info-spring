@@ -21,6 +21,7 @@ import { eventIdForSeq } from "../../../shared/schema/events";
 import { P_TABLES, applyProjection, type ProjectionContext } from "../domain/projections/p";
 import { S_TABLES, applyState, computeStateBatch, eventTouchedRecords, markReviewTodo } from "../domain/state/s";
 import { indexDoc, unindexDoc } from "../search/index";
+import { NOTE_TABLES, applyNoteEvent, notePlainText } from "../notes/notes";
 import {
   ProjectionHasher,
   formatDigest,
@@ -37,7 +38,7 @@ const SCHEMA_PATH = join(import.meta.dir, "schema.sql");
 const SCHEMA_VERSION = "2";
 
 /** P1–P9 + S1–S6：全部要维护摘要、参与重放比较的派生表。 */
-export const DERIVED_TABLES: readonly TableMeta[] = [...P_TABLES, ...S_TABLES];
+export const DERIVED_TABLES: readonly TableMeta[] = [...P_TABLES, ...S_TABLES, ...NOTE_TABLES];
 
 /** 写入事务里可以被测试注入异常的位置。 */
 export const APPEND_STEPS = ["insert-events", "apply-projections", "update-hashes"] as const;
@@ -294,6 +295,7 @@ export class Store {
       for (const event of stored) {
         for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
         applyProjection(ctx, event);
+        applyNoteEvent(ctx, event);
         applyState(ctx, event);
       }
       // 搜索索引：P1 变化的记录重灌（与事件/派生表同一事务）
@@ -324,6 +326,15 @@ export class Store {
             `${String(op.newRow["title"] ?? "")} ${String(op.newRow["purpose"] ?? "")} ${keyPointTexts.join(" ")} ${String(op.newRow["detail"] ?? "")}`,
           );
         }
+      }
+      for (const op of ctx.hashOps) {
+        if (op.meta.name !== "d_notes" || op.newRow === null) continue;
+        indexDoc(
+          this.db,
+          "note",
+          String(op.newRow["note_id"] ?? ""),
+          `${String(op.newRow["title"] ?? "")} ${notePlainText(String(op.newRow["blocks"] ?? "[]"))}`,
+        );
       }
       options.onStep?.("apply-projections");
 
@@ -366,6 +377,7 @@ export class Store {
       for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
       applyProjection(ctx, event);
       touchedBySeq.set(event.seq, eventTouchedRecords(ctx, event));
+      applyNoteEvent(ctx, event);
       markReviewTodo(ctx, event);
     }
     computeStateBatch(ctx, events, touchedBySeq);
@@ -562,6 +574,7 @@ export class Store {
     for (const event of events) {
       for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
       applyProjection(ctx, event);
+      applyNoteEvent(ctx, event);
       markReviewTodo(ctx, event);
     }
     computeStateBatch(ctx, events);
