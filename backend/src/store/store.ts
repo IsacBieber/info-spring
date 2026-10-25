@@ -581,6 +581,50 @@ export class Store {
     replay.hasher.apply(ctx.hashOps);
     return replay;
   }
+/** 重放到指定序号（含）的派生表摘要（T-13：检查点 + 之后的事件重放 = 从头全量重放）。 */
+  replayDigestsUpTo(limitSeq: number): Record<string, TableDigest> {
+    const voided = new Set<number>(
+      (this.db.query("SELECT seq FROM voided").all() as Array<{ seq: number }>).map((row) => row.seq),
+    );
+    const replay = Store.open(":memory:");
+    try {
+      const insertSource = replay.db.query(
+        "INSERT INTO sources (source_id, kind, locator, text, previous_source_id) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const source of this.readSources()) {
+        insertSource.run(source.source_id, source.kind, source.locator, source.text, source.previous_source_id);
+      }
+      const ctx: ProjectionContext = { db: replay.db, hashOps: [], notes: {} };
+      const events = this.readEvents().filter((event) => event.seq <= limitSeq && !voided.has(event.seq));
+      for (const event of events) {
+        for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
+        applyProjection(ctx, event);
+        applyNoteEvent(ctx, event);
+        markReviewTodo(ctx, event);
+      }
+      computeStateBatch(ctx, events);
+      const digests: Record<string, TableDigest> = {};
+      for (const meta of DERIVED_TABLES) {
+        const scanned = scanTableDigests(replay.db, meta);
+        digests[meta.name] = { table: meta.name, count: scanned.total.count, digest: formatDigest(scanned.total.digest) };
+      }
+      return digests;
+    } finally {
+      replay.close();
+    }
+  }
+
+  /** 记一次写入的读写集（G18 精确闭包用）。 */
+  saveRwset(seq: number, reads: readonly string[], writes: readonly string[]): void {
+    this.db
+      .query("INSERT INTO rwsets (seq, reads, writes) VALUES (?, ?, ?)")
+      .run(seq, JSON.stringify(reads), JSON.stringify(writes));
+  }
+
+  /** 备份：VACUUM INTO 一个一致的库副本（I2）。 */
+  backupTo(destination: string): void {
+    this.db.exec(`VACUUM INTO '${destination.replace(/'/g, "''")}'`);
+  }
   // -------------------------------------------------------------------------
   // 编号、令牌、调用记录、问题、幂等响应（M4 提交流水线用）
   // -------------------------------------------------------------------------

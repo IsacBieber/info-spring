@@ -337,6 +337,25 @@ export function commit(store: Store, rawRequest: unknown, options: CommitOptions
     extraWrites: () => {
       for (const questionId of Object.keys(request.answers)) store.markQuestionAnswered(questionId);
       const lastSeq = store.eventCount();
+      const firstSeq = lastSeq - events.length + 1;
+      const readIds = [...tokenRecords.map((read) => read.record_id)];
+      events.forEach((event, index) => {
+        const payload = event.payload as unknown as Record<string, unknown>;
+        const writes = new Set<string>();
+        for (const key of ["record_id", "old_id", "new_id", "from", "to", "parent_id", "new_parent_id"]) {
+          const value = payload[key];
+          if (typeof value === "string") writes.add(value);
+        }
+        const children = payload["children"];
+        if (Array.isArray(children)) {
+          for (const child of children) {
+            if (typeof child === "object" && child !== null && typeof (child as { child_id?: unknown }).child_id === "string") {
+              writes.add(String((child as { child_id: string }).child_id));
+            }
+          }
+        }
+        store.saveRwset(firstSeq + index, readIds, [...writes]);
+      });
       store.saveResponse(requestId, fullFingerprint, receipt, lastSeq);
       store.recordCall({
         call_id: callId,

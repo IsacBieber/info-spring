@@ -207,6 +207,14 @@ CREATE TABLE IF NOT EXISTS search_index (
 );
 CREATE INDEX IF NOT EXISTS idx_search_doc ON search_index(doc_kind, doc_id);
 
+-- 检查点（4.4：最近一个已校验的派生表副本 + 摘要）
+CREATE TABLE IF NOT EXISTS checkpoints (
+  seq        INTEGER PRIMARY KEY,      -- 检查点对应的最后一个事件序号
+  created_at TEXT NOT NULL,
+  snapshot   TEXT NOT NULL,            -- JSON：各派生表行 + 摘要
+  digests    TEXT NOT NULL             -- JSON：表名 → 摘要
+);
+
 -- 笔记与文件夹（M8；笔记不是记录）
 CREATE TABLE IF NOT EXISTS d_notes (
   note_id   TEXT PRIMARY KEY,

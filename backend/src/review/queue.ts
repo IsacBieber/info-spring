@@ -328,16 +328,34 @@ export function undo(store: Store, decisionId: string, closure?: readonly number
   const proposalId = String(decisionEvent.payload["proposal_id"] ?? "");
   const accepted = store.readEvents().filter((event) => event.via === proposalId);
   if (accepted.length === 0) return { ok: false, errors: [err("FORMAT_INVALID", decisionId, { detail: "没有找到这次接受写入的事件" })] };
+  const acceptedSeqs = new Set(accepted.map((event) => event.seq));
   const written = new Set<string>();
-  for (const event of accepted) {
-    for (const value of Object.values(event.payload)) {
-      if (typeof value === "string" && /^[rg]\d+|^rel\d+/.test(value)) written.add(value);
+  const rwsets = store.db
+    .query("SELECT seq, reads, writes FROM rwsets")
+    .all() as Array<{ seq: number; reads: string; writes: string }>;
+  let usedRwsets = false;
+  for (const row of rwsets) {
+    if (!acceptedSeqs.has(row.seq)) continue;
+    usedRwsets = true;
+    for (const id of JSON.parse(row.writes) as string[]) written.add(id);
+  }
+  if (!usedRwsets) {
+    for (const event of accepted) {
+      for (const value of Object.values(event.payload)) {
+        if (typeof value === "string" && /^[rg]\d+|^rel\d+/.test(value)) written.add(value);
+      }
     }
   }
-  const later = store.readEvents().filter((event) => event.seq > decisionEvent.seq && event.via !== proposalId);
-  const closureSeqs = later
-    .filter((event) => Object.values(event.payload).some((value) => typeof value === "string" && written.has(value)))
-    .map((event) => event.seq);
+  const closureSeqs = usedRwsets
+    ? [...new Set(rwsets
+        .filter((row) => row.seq > decisionEvent.seq && !acceptedSeqs.has(row.seq))
+        .filter((row) => (JSON.parse(row.reads) as string[]).some((id) => written.has(id)) || (JSON.parse(row.writes) as string[]).some((id) => written.has(id)))
+        .map((row) => row.seq))]
+    : store
+        .readEvents()
+        .filter((event) => event.seq > decisionEvent.seq && event.via !== proposalId)
+        .filter((event) => Object.values(event.payload).some((value) => typeof value === "string" && written.has(value)))
+        .map((event) => event.seq);
   if (closureSeqs.length > 0) {
     const provided = new Set(closure ?? []);
     const matches = closureSeqs.every((seq) => provided.has(seq)) && provided.size === closureSeqs.length;

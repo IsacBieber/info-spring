@@ -354,10 +354,27 @@ function bigramOverlap(left: string, right: string): number {
 }
 
 /** 候选挂载位置（前 5 个）与可能重复的标题。初值权重：文脉 2、最近活动 1。 */
+export function getCandidateWeights(store: Store): { context: number; recency: number } {
+  const row = store.db.query("SELECT value FROM kv WHERE key = ?").get("settings.candidate_weights") as
+    | { value: string }
+    | null;
+  if (row === null) return { context: 2, recency: 1 };
+  try {
+    const parsed = JSON.parse(row.value) as { context?: unknown; recency?: unknown };
+    return {
+      context: typeof parsed.context === "number" ? parsed.context : 2,
+      recency: typeof parsed.recency === "number" ? parsed.recency : 1,
+    };
+  } catch {
+    return { context: 2, recency: 1 };
+  }
+}
+
 export function prepare(
   store: Store,
   input: { title: string; purpose: string; key_points: readonly string[] },
   at: string,
+  weights: { context: number; recency: number } = getCandidateWeights(store),
 ): PrepareResult {
   const rows = store.db
     .query(
@@ -376,7 +393,7 @@ export function prepare(
         record_id: row.record_id,
         title: row.title,
         path: readingAncestors(store, row.record_id),
-        score: overlap * 2 + recency,
+        score: overlap * weights.context + recency * weights.recency,
       };
     })
     .sort((left, right) => right.score - left.score)
