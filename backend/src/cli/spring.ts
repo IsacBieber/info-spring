@@ -13,6 +13,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { SCENE_TEXT, SCENES } from "../mcp/server";
+import { startMcpServer } from "../mcp/stdio";
 import { backup, exportAll, verify } from "../selfcheck/check";
 import { ensureService, runCli } from "../service/service";
 import { Store } from "../store/store";
@@ -85,7 +86,8 @@ export function main(argv: readonly string[]): void {
       return;
     }
     case "mcp": {
-      emit({ ok: true, note: "stdio MCP 传输待接官方 SDK（M12 收尾）", tools: 15 });
+      const store = openStore();
+      void startMcpServer(store);
       return;
     }
     default: {
