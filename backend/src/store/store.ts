@@ -20,6 +20,7 @@ import type {
 import { eventIdForSeq } from "../../../shared/schema/events";
 import { P_TABLES, applyProjection, type ProjectionContext } from "../domain/projections/p";
 import { S_TABLES, applyState, computeStateBatch, eventTouchedRecords, markReviewTodo } from "../domain/state/s";
+import { indexDoc, unindexDoc } from "../search/index";
 import {
   ProjectionHasher,
   formatDigest,
@@ -258,6 +259,7 @@ export class Store {
               captured.text,
               captured.previous_source_id,
             );
+          indexDoc(this.db, "source", captured.source_id, captured.text);
         }
         this.db
           .query(
@@ -293,6 +295,35 @@ export class Store {
         for (const key of Object.keys(ctx.notes)) delete ctx.notes[key];
         applyProjection(ctx, event);
         applyState(ctx, event);
+      }
+      // 搜索索引：P1 变化的记录重灌（与事件/派生表同一事务）
+      for (const op of ctx.hashOps) {
+        if (op.meta.name !== "d_p1_records") continue;
+        const oldId = op.oldRow === null ? null : String(op.oldRow["record_id"] ?? "");
+        if (oldId !== null) unindexDoc(this.db, "record", oldId);
+        if (op.newRow !== null) {
+          const keyPoints = String(op.newRow["key_points"] ?? "[]");
+          const keyPointTexts: string[] = [];
+          try {
+            const parsed: unknown = JSON.parse(keyPoints);
+            if (Array.isArray(parsed)) {
+              for (const keyPoint of parsed) {
+                if (typeof keyPoint === "object" && keyPoint !== null) {
+                  const text = (keyPoint as { text?: unknown }).text;
+                  if (typeof text === "string") keyPointTexts.push(text);
+                }
+              }
+            }
+          } catch {
+            // 忽略坏 JSON：索引不是权威数据
+          }
+          indexDoc(
+            this.db,
+            "record",
+            String(op.newRow["record_id"] ?? ""),
+            `${String(op.newRow["title"] ?? "")} ${String(op.newRow["purpose"] ?? "")} ${keyPointTexts.join(" ")} ${String(op.newRow["detail"] ?? "")}`,
+          );
+        }
       }
       options.onStep?.("apply-projections");
 

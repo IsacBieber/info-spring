@@ -198,6 +198,15 @@ CREATE TABLE IF NOT EXISTS d_p9_quote_ranges (
 );
 CREATE INDEX IF NOT EXISTS idx_p9_source ON d_p9_quote_ranges(source_id, start);
 
+-- 搜索索引（R11：字符二元组倒排；写入事务里增量维护，M5）
+CREATE TABLE IF NOT EXISTS search_index (
+  gram     TEXT NOT NULL,
+  doc_kind TEXT NOT NULL,          -- record / source / note
+  doc_id   TEXT NOT NULL,
+  PRIMARY KEY (gram, doc_kind, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_search_doc ON search_index(doc_kind, doc_id);
+
 -- ---------------------------------------------------------------------------
 -- 状态类 S1–S6（存；事件与派生值 3.3）
 -- ---------------------------------------------------------------------------
