@@ -7,9 +7,9 @@
  * - skipped：B11 判定为“没有实际变化”的 op（NO_EFFECT 警告，不写、不算错）；
  * - answered：把 answers 里的原话放回对应 op（D7）。
  *
- * 文档没写死、这里按近似实现并在代码里标注的地方（见 WORKLOG 待拍板）：
- * C11 主题记录“详细内容要链接到子记录”的链接格式；C13 缩写的“同句括号解释”形态。
- * 这些在测试里按实现约定打，若与你的预期不同，改 C11/C13 两个函数即可。
+ * C11 的链接写法是 `[[记录编号]]`，按完整链接匹配（规则总表 C11）。
+ * C13 的“解释”是同一句里缩写后紧跟全角或半角括号（规则总表 C13）。
+ * C 组对新建和修订一视同仁：修订按“改完之后的样子”检查（规则是记录的不变量）。
  */
 import LAYOUT_JSON from "../../../shared/layout.json";
 import { ERRORS, INTERNAL } from "../../../shared/schema/errors";
@@ -154,12 +154,22 @@ function error(code: string, at: string, extras: Record<string, unknown> = {}): 
   return { code, at, reason: base.reason, next: base.next, ...extras };
 }
 
-function isUserConfirmed(state: CurrentState, recordId: string): boolean {
-  if (state.marked.get(recordId) === true) return true;
+/** 这条记录有没有任何一处最后的作者是你（D3）。 */
+function userEditedAny(state: CurrentState, recordId: string): boolean {
   for (const [key, author] of state.authors) {
     if (key.startsWith(`${recordId}\u0000`) && author === "user") return true;
   }
   return false;
+}
+
+/**
+ * 你确认过的记录（规则总表 2.3、R5）：标了你的决定；或任何一处最后由你改过；
+ * 或当前内容版本是你在评审中接受的（最后一条内容事件来自被接受的改动）。
+ */
+function isUserConfirmed(store: Store, state: CurrentState, recordId: string): boolean {
+  if (state.marked.get(recordId) === true) return true;
+  if (userEditedAny(state, recordId)) return true;
+  return store.lastContentEventVia(recordId) !== null;
 }
 
 function parentOf(state: CurrentState, recordId: string): string | null {
@@ -302,11 +312,22 @@ function bGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
         addRefExisting(op.from, at);
         addRefExisting(op.to, at);
         break;
-      case "unrelate":
+      case "unrelate": {
+        // 撤回关系会改两端的语义版本：两端都要读过（B4）
+        const relation = state.relations.get(op.relationId);
+        if (relation !== undefined) {
+          addRefExisting(String(relation["from_id"] ?? ""), at);
+          addRefExisting(String(relation["to_id"] ?? ""), at);
+        }
         break;
+      }
       case "mark_decision":
+        addRefExisting(op.recordId, at);
+        break;
       case "update_root_state":
         addRefExisting(op.recordId, at);
+        // C10 的依据记录也是“要引用的记录”（B4）
+        for (const basis of op.basis) addRefExisting(basis.record_id, `${at}.basis`);
         break;
     }
   });
@@ -341,7 +362,13 @@ function bGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
         }
       }
     }
-    if (op.op === "revise" && !recordExists(universe, op.recordId)) errors.push(error("NOT_FOUND", at, { record: op.recordId }));
+    if (op.op === "revise") {
+      if (!recordExists(universe, op.recordId)) errors.push(error("NOT_FOUND", at, { record: op.recordId }));
+      const cite = reviseCite(op.value);
+      if (cite !== undefined && !sourceTextOf(input, state, cite.source_id)) {
+        errors.push(error("NOT_FOUND", `${at}.value.cite`, { source: cite.source_id }));
+      }
+    }
     if (op.op === "move") {
       if (!recordExists(universe, op.recordId)) errors.push(error("NOT_FOUND", at, { record: op.recordId }));
       if (op.newParentId !== null && !recordExists(universe, op.newParentId)) errors.push(error("NOT_FOUND", `${at}.parent`));
@@ -357,6 +384,11 @@ function bGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
     }
     if (op.op === "unrelate" && !state.relations.has(op.relationId)) errors.push(error("NOT_FOUND", at));
   }
+  input.request.sourcePlans.forEach((source, index) => {
+    if (source.previous_source_id !== null && !sourceTextOf(input, state, source.previous_source_id)) {
+      errors.push(error("NOT_FOUND", `sources[${index}].previous`, { source: source.previous_source_id }));
+    }
+  });
   if (errors.length > 0) return { errors, questions, warnings, skippedOpIndexes, answersByOp };
 
   // B7：移动和取代不成环（按当前父子关系 + 本批移动的叠加）
@@ -373,6 +405,7 @@ function bGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
         break;
       }
       seen.add(cursor);
+      state.readset.record(cursor); // 成环检查走过的父指针也是读集（2.3 ②）
       if (nextParent.has(cursor)) cursor = nextParent.get(cursor) ?? null;
       else cursor = recordParent(universe, state, cursor);
     }
@@ -415,127 +448,311 @@ function bGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
   return { errors, questions, warnings, skippedOpIndexes, answersByOp };
 }
 
+/** 修订值里带的引文（key:<id> 或 key_add 用对象写时）。 */
+function reviseCite(value: unknown): PlannedKeyPoint["cite"] | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const cite = (value as { cite?: unknown }).cite;
+  if (cite === null || typeof cite !== "object") return undefined;
+  const sourceId = (cite as { source_id?: unknown }).source_id;
+  const quote = (cite as { quote?: unknown }).quote;
+  if (typeof sourceId !== "string" || typeof quote !== "string") return undefined;
+  return { source_id: sourceId, quote };
+}
+
+/** 一条记录“写完之后的样子”，C 组按它检查。 */
+interface Content {
+  readonly recordId: string;
+  readonly title: string;
+  readonly purpose: string;
+  readonly keyPoints: PlannedKeyPoint[];
+  readonly detail: string;
+  readonly isRoot: boolean;
+  readonly goal: string | null;
+  readonly dupNotes: ReadonlyArray<{ record_id: string; note: string }>;
+  /** 这次写入改了哪些文字（C12、C13 只查改到的文字）。 */
+  readonly changedTexts: readonly string[];
+  readonly titleChanged: boolean;
+  readonly at: string;
+}
+
+function parseStoredKeyPoints(json: unknown): PlannedKeyPoint[] {
+  try {
+    const parsed: unknown = JSON.parse(String(json ?? "[]"));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (item === null || typeof item !== "object") return [];
+      const keyPoint = item as { kp_id?: unknown; text?: unknown; cite?: unknown };
+      if (typeof keyPoint.kp_id !== "string" || typeof keyPoint.text !== "string") return [];
+      const cite = reviseCite({ cite: keyPoint.cite });
+      return [{ kp_id: keyPoint.kp_id, text: keyPoint.text, ...(cite === undefined ? {} : { cite }) }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+interface MutableContent {
+  title: string;
+  purpose: string;
+  keyPoints: PlannedKeyPoint[];
+  detail: string;
+  isRoot: boolean;
+  goal: string | null;
+  changedTexts: string[];
+  titleChanged: boolean;
+  at: string;
+}
+
+/** 把本批对已有记录的修订按顺序叠到当前内容上，得到每条被修订记录写完之后的样子。 */
+function revisedContents(input: CheckInput, state: CurrentState): Content[] {
+  const contents = new Map<string, MutableContent>();
+  input.request.ops.forEach((op, index) => {
+    if (op.op !== "revise") return;
+    const record = state.records.get(op.recordId);
+    if (record === undefined) return;
+    let content = contents.get(op.recordId);
+    if (content === undefined) {
+      content = {
+        title: String(record["title"] ?? ""),
+        purpose: String(record["purpose"] ?? ""),
+        keyPoints: parseStoredKeyPoints(record["key_points"]),
+        detail: String(record["detail"] ?? ""),
+        isRoot: record["is_root"] === 1,
+        goal: typeof record["goal"] === "string" ? record["goal"] : null,
+        changedTexts: [],
+        titleChanged: false,
+        at: `ops[${index}]`,
+      };
+      contents.set(op.recordId, content);
+    }
+    const value = op.value;
+    const rawText = typeof value === "string" ? value : value !== null && typeof value === "object" ? (value as { text?: unknown }).text : undefined;
+    const text = typeof rawText === "string" ? rawText : undefined;
+    if (op.aspect === "title" && text !== undefined) {
+      content.title = text;
+      content.titleChanged = true;
+      content.changedTexts.push(text);
+    } else if (op.aspect === "purpose" && text !== undefined) {
+      content.purpose = text;
+      content.changedTexts.push(text);
+    } else if (op.aspect === "detail" && text !== undefined) {
+      content.detail = text;
+      content.changedTexts.push(text);
+    } else if (op.aspect.startsWith("key:")) {
+      const kpId = op.aspect.slice("key:".length);
+      const position = content.keyPoints.findIndex((keyPoint) => keyPoint.kp_id === kpId);
+      const current = content.keyPoints[position];
+      if (current !== undefined) {
+        const cite = reviseCite(value) ?? current.cite;
+        const nextText = text ?? current.text;
+        content.keyPoints[position] = { kp_id: kpId, text: nextText, ...(cite === undefined ? {} : { cite }) };
+        content.changedTexts.push(nextText);
+      }
+    } else if (op.aspect === "key_add") {
+      const cite = reviseCite(value);
+      const nextText = text ?? "";
+      content.keyPoints.push({ kp_id: `new${content.keyPoints.length + 1}`, text: nextText, ...(cite === undefined ? {} : { cite }) });
+      content.changedTexts.push(nextText);
+    } else if (op.aspect.startsWith("key_remove:")) {
+      const kpId = op.aspect.slice("key_remove:".length);
+      content.keyPoints = content.keyPoints.filter((keyPoint) => keyPoint.kp_id !== kpId);
+    }
+  });
+  return [...contents.entries()].map(([recordId, content]) => ({ recordId, dupNotes: [], ...content }));
+}
+
+function createdContents(input: CheckInput): Content[] {
+  const result: Content[] = [];
+  input.request.ops.forEach((op, index) => {
+    if (op.op !== "create") return;
+    result.push({
+      recordId: op.recordId,
+      title: op.title,
+      purpose: op.purpose,
+      keyPoints: op.keyPoints,
+      detail: op.detail,
+      isRoot: op.parentId === null && op.rootState !== null,
+      goal: op.rootState?.goal ?? null,
+      dupNotes: op.dupNotes,
+      changedTexts: [op.title, op.purpose, ...op.keyPoints.map((keyPoint) => keyPoint.text), op.detail],
+      titleChanged: true,
+      at: `ops[${index}]`,
+    });
+  });
+  return result;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/** 文字里有没有某一句把缩写 abbreviation 紧跟括号解释过（C13）。 */
+export function explainedIn(text: string, abbreviation: string): boolean {
+  const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(abbreviation)}\\s*[（(]`, "u");
+  return splitSentences(text).some((sentence) => pattern.test(sentence));
+}
+
+/** C11 的链接：`[[记录编号]]`。 */
+export function recordLinks(text: string): Set<string> {
+  const links = new Set<string>();
+  for (const match of text.matchAll(/\[\[([^[\]\s]+)\]\]/gu)) {
+    const id = match[1];
+    if (id !== undefined) links.add(id);
+  }
+  return links;
+}
+
+/** 大写缩写（规则总表 2.6）。 */
+const ABBREVIATION = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9]+(?![A-Za-z0-9_])/gu;
+
+export function abbreviationsIn(text: string): string[] {
+  return [...text.matchAll(ABBREVIATION)].map((match) => match[0]);
+}
+
+type Push = (code: string, at: string, extras?: Record<string, unknown>) => void;
+
+function checkContent(input: CheckInput, state: CurrentState, content: Content, push: Push): void {
+  const at = content.at;
+  const isRoot = content.isRoot;
+  const sourceIds = [...new Set(content.keyPoints.flatMap((keyPoint) => (keyPoint.cite === undefined ? [] : [keyPoint.cite.source_id])))];
+  // C1：四个位置齐全（根只要求标题、目的、目标、进展）
+  if (content.title.trim().length === 0) push("FORMAT_INVALID", `${at}.title`);
+  if (content.purpose.trim().length === 0) push("FORMAT_INVALID", `${at}.purpose`);
+  if (isRoot) {
+    if (content.goal === null || content.goal.trim().length === 0) push("FORMAT_INVALID", `${at}.root_state.goal`);
+  } else {
+    if (content.keyPoints.length === 0) push("FORMAT_INVALID", `${at}.key_points`);
+    if (content.detail.trim().length === 0) push("FORMAT_INVALID", `${at}.detail`);
+  }
+  // C2：标题一行、不含句末标点；目的和每条关键结论是一句话
+  if (content.title.includes("\n") || SENTENCE_END.test(content.title)) push("NOT_ONE_SENTENCE", `${at}.title`);
+  if (!isOneSentence(content.purpose)) push("NOT_ONE_SENTENCE", `${at}.purpose`);
+  content.keyPoints.forEach((keyPoint, kpIndex) => {
+    if (!isOneSentence(keyPoint.text)) push("NOT_ONE_SENTENCE", `${at}.key_points[${kpIndex}]`);
+  });
+  // C3：长度与条数（规则总表 3.1、3.2）
+  if (textWidth(content.title) > TITLE_MAX) push("TOO_LONG", `${at}.title`, { limit: TITLE_MAX, actual: textWidth(content.title) });
+  if (textWidth(content.purpose) > PURPOSE_MAX) push("TOO_LONG", `${at}.purpose`, { limit: PURPOSE_MAX, actual: textWidth(content.purpose) });
+  content.keyPoints.forEach((keyPoint, kpIndex) => {
+    if (textWidth(keyPoint.text) > KEY_POINT_MAX) push("TOO_LONG", `${at}.key_points[${kpIndex}]`, { limit: KEY_POINT_MAX, actual: textWidth(keyPoint.text) });
+  });
+  if (!isRoot) {
+    const sourceTexts = sourceIds.map((sourceId) => sourceTextOf(input, state, sourceId) ?? "");
+    // 1 ≤ n ≤ min(5, 详细内容和原文的句子总数)
+    const sentenceTotal = splitSentences(content.detail).length + sourceTexts.reduce((sum, text) => sum + splitSentences(text).length, 0);
+    const maxCount = Math.min(KEY_POINTS_MAX_COUNT, Math.max(1, sentenceTotal));
+    if (content.keyPoints.length < 1 || content.keyPoints.length > maxCount) {
+      push("KEY_POINTS_COUNT", `${at}.key_points`, { min: 1, max: maxCount, actual: content.keyPoints.length });
+    }
+    const keyPointsWidth = content.keyPoints.reduce((sum, keyPoint) => sum + textWidth(keyPoint.text), 0);
+    const sourceWidth = sourceTexts.reduce((sum, text) => sum + textWidth(text), 0);
+    if (keyPointsWidth > textWidth(content.detail) + sourceWidth) {
+      push("KEY_POINTS_COUNT", `${at}.key_points`, { detail: "关键结论总长超过正文与原文之和" });
+    }
+  }
+  // C4：有原文时每条关键结论都带引文，且各条引的不是同一段
+  if (sourceIds.length > 0) {
+    const cites = content.keyPoints.map((keyPoint) => keyPoint.cite);
+    if (cites.some((cite) => cite === undefined)) push("CITE_REQUIRED", `${at}.key_points`);
+    const canon = cites.flatMap((cite) => (cite === undefined ? [] : [`${cite.source_id}\u0000${normalizeText(cite.quote)}`]));
+    if (new Set(canon).size !== canon.length) push("CITE_REQUIRED", `${at}.key_points`, { detail: "几条结论引了同一段" });
+  }
+  // C5：引文逐字存在于指定原文且只出现一处；C6：结论里的数字都在所引的段落里
+  content.keyPoints.forEach((keyPoint, kpIndex) => {
+    if (keyPoint.cite === undefined) return;
+    const sourceText = sourceTextOf(input, state, keyPoint.cite.source_id);
+    if (sourceText === null) return;
+    const found = findQuote(sourceText, keyPoint.cite.quote);
+    if (found.kind === "not_found") push("QUOTE_NOT_FOUND", `${at}.key_points[${kpIndex}].cite`, { nearest: found.nearestSentence });
+    if (found.kind === "ambiguous") push("QUOTE_AMBIGUOUS", `${at}.key_points[${kpIndex}].cite`, { occurrences: found.count });
+    const quoteNumbers = countNumbers(keyPoint.cite.quote);
+    for (const [key, count] of countNumbers(keyPoint.text)) {
+      if ((quoteNumbers.get(key) ?? 0) < count) {
+        push("NUMBER_NOT_IN_QUOTE", `${at}.key_points[${kpIndex}]`, { number: key.split("\u0000")[0] });
+        break;
+      }
+    }
+  });
+  // C8：可能与已有记录重复（标题规范化后相同，或引了重叠的原文段落），要逐条说明
+  const similar: Array<{ record_id: string; why: string }> = [];
+  if (content.titleChanged) {
+    const normalizedTitle = normalizeText(content.title);
+    for (const [recordId, record] of state.records) {
+      if (recordId === content.recordId || state.valid.get(recordId) === false) continue;
+      if (normalizeText(String(record["title"] ?? "")) === normalizedTitle) {
+        state.readset.record(recordId);
+        similar.push({ record_id: recordId, why: "标题规范化后相同" });
+      }
+    }
+    if (similar.length === 0) state.readset.negative("title", normalizedTitle);
+  }
+  for (const keyPoint of content.keyPoints) {
+    if (keyPoint.cite === undefined) continue;
+    const range = findQuote(sourceTextOf(input, state, keyPoint.cite.source_id) ?? "", keyPoint.cite.quote);
+    if (range.kind !== "found") continue;
+    let overlapFound = false;
+    for (const existing of storeRangesForSource(state, keyPoint.cite.source_id)) {
+      if (existing.record_id === content.recordId || state.valid.get(existing.record_id) === false) continue;
+      if (!rangesOverlap({ start: range.originalStart, end: range.originalEnd }, existing)) continue;
+      overlapFound = true;
+      state.readset.record(existing.record_id);
+      if (!similar.some((item) => item.record_id === existing.record_id)) similar.push({ record_id: existing.record_id, why: "引用了同一段原文" });
+    }
+    if (!overlapFound) state.readset.negative("quote", keyPoint.cite.source_id);
+  }
+  if (similar.length > 0) {
+    const unexplained = similar.filter((item) => !content.dupNotes.some((note) => note.record_id === item.record_id));
+    if (unexplained.length > 0) push("SIMILAR_EXISTS", at, { records: unexplained.map((item) => item.record_id) });
+  }
+  // C12：含模糊词的句子里要有数字或条件词（只查这次写的文字）
+  for (const text of content.changedTexts) {
+    for (const sentence of splitSentences(text)) {
+      if (countWordList(sentence, VAGUE_WORDS).size === 0) continue;
+      if (countNumbers(sentence).size === 0 && countWordList(sentence, CONDITION_WORDS).size === 0) push("VAGUE_WORD", at, { sentence });
+    }
+  }
+  // C13：大写缩写要在同一句里紧跟括号解释，或库里已有有效记录这样解释过（只查这次写的文字）
+  const ownTexts = [content.title, content.purpose, content.detail, ...content.keyPoints.map((keyPoint) => keyPoint.text)];
+  const reported = new Set<string>();
+  for (const text of content.changedTexts) {
+    for (const abbreviation of abbreviationsIn(text)) {
+      if (reported.has(abbreviation)) continue;
+      if (ownTexts.some((own) => explainedIn(own, abbreviation))) continue;
+      let explainedElsewhere = false;
+      for (const [recordId, record] of state.records) {
+        if (recordId === content.recordId || state.valid.get(recordId) === false) continue;
+        if (explainedIn(recordText(record), abbreviation)) {
+          state.readset.record(recordId);
+          explainedElsewhere = true;
+          break;
+        }
+      }
+      if (!explainedElsewhere) {
+        state.readset.negative("abbr", abbreviation);
+        reported.add(abbreviation);
+        push("ABBR_UNDEFINED", at, { abbreviation });
+      }
+    }
+  }
+}
+
+/** 一条记录的全部文字（C13 找解释用）。 */
+export function recordText(record: Record<string, unknown>): string {
+  return [record["title"], record["purpose"], record["detail"], ...parseStoredKeyPoints(record["key_points"]).map((keyPoint) => keyPoint.text)]
+    .map((value) => String(value ?? ""))
+    .join("\n");
+}
+
 function cGroup(input: CheckInput, state: CurrentState, universe: Universe): CheckResult {
   const errors: ErrorDetail[] = [];
-  const rows: Array<{ op: PlannedOp; index: number; at: string }> = [];
-  input.request.ops.forEach((op, index) => rows.push({ op, index, at: `ops[${index}]` }));
-
-  const push = (code: string, at: string, extras: Record<string, unknown> = {}): void => {
+  const push: Push = (code, at, extras = {}) => {
     errors.push(error(code, at, extras));
   };
 
-  for (const { op, at } of rows) {
-    if (op.op === "create") {
-      const isRoot = op.parentId === null && op.rootState !== null;
-      // C1：四个位置齐全（根只要求标题、目的、目标、进展）
-      if (op.title.trim().length === 0) push("FORMAT_INVALID", `${at}.title`);
-      if (op.purpose.trim().length === 0) push("FORMAT_INVALID", `${at}.purpose`);
-      if (isRoot) {
-        if (op.rootState === null || op.rootState.goal.trim().length === 0) push("FORMAT_INVALID", `${at}.root_state.goal`);
-      } else {
-        if (op.keyPoints.length === 0) push("FORMAT_INVALID", `${at}.key_points`);
-        if (op.detail.trim().length === 0) push("FORMAT_INVALID", `${at}.detail`);
-      }
-      // C2：标题一行、不含句末标点；目的和每条关键结论是一句话
-      if (op.title.includes("\n") || SENTENCE_END.test(op.title)) push("NOT_ONE_SENTENCE", `${at}.title`);
-      if (!isOneSentence(op.purpose)) push("NOT_ONE_SENTENCE", `${at}.purpose`);
-      op.keyPoints.forEach((keyPoint, kpIndex) => {
-        if (!isOneSentence(keyPoint.text)) push("NOT_ONE_SENTENCE", `${at}.key_points[${kpIndex}]`);
-      });
-      // C3：长度与条数（规则总表 3.1、3.2；长度用 layout.json 算出的上限）
-      if (textWidth(op.title) > TITLE_MAX) push("TOO_LONG", `${at}.title`, { limit: TITLE_MAX, actual: textWidth(op.title) });
-      if (textWidth(op.purpose) > PURPOSE_MAX) push("TOO_LONG", `${at}.purpose`, { limit: PURPOSE_MAX, actual: textWidth(op.purpose) });
-      if (!isRoot) {
-        const sentences = splitSentences(op.detail).length + op.sourceIds.length * 0;
-        const maxCount = Math.min(KEY_POINTS_MAX_COUNT, Math.max(1, sentences));
-        if (op.keyPoints.length < 1 || op.keyPoints.length > maxCount) {
-          push("KEY_POINTS_COUNT", `${at}.key_points`, { min: 1, max: maxCount, actual: op.keyPoints.length });
-        }
-        const keyPointsWidth = op.keyPoints.reduce((sum, keyPoint) => sum + textWidth(keyPoint.text), 0);
-        const sourceWidth = op.sourceIds.reduce((sum, sourceId) => sum + textWidth(sourceTextOf(input, state, sourceId) ?? ""), 0);
-        if (keyPointsWidth > textWidth(op.detail) + sourceWidth) {
-          push("KEY_POINTS_COUNT", `${at}.key_points`, { detail: "关键结论总长超过正文与原文之和" });
-        }
-        for (let kpIndex = 0; kpIndex < op.keyPoints.length; kpIndex += 1) {
-          const keyPoint = op.keyPoints[kpIndex];
-          if (keyPoint !== undefined && textWidth(keyPoint.text) > KEY_POINT_MAX) {
-            push("TOO_LONG", `${at}.key_points[${kpIndex}]`, { limit: KEY_POINT_MAX, actual: textWidth(keyPoint.text) });
-          }
-        }
-      }
-      // C4：有原文时每条关键结论都带引文，且各条引的不是同一段
-      if (op.sourceIds.length > 0) {
-        const cites = op.keyPoints.map((keyPoint) => keyPoint.cite);
-        if (cites.some((cite) => cite === undefined)) push("CITE_REQUIRED", `${at}.key_points`);
-        const canon = cites.map((cite) => (cite === undefined ? "" : `${cite.source_id}\u0000${normalizeText(cite.quote)}`));
-        if (new Set(canon).size !== canon.length && canon.every((entry) => entry.length > 0)) {
-          push("CITE_REQUIRED", `${at}.key_points`);
-        }
-      }
-      // C5：引文逐字存在于指定原文且只出现一处
-      op.keyPoints.forEach((keyPoint, kpIndex) => {
-        if (keyPoint.cite === undefined) return;
-        const sourceText = sourceTextOf(input, state, keyPoint.cite.source_id);
-        if (sourceText === null) return;
-        const found = findQuote(sourceText, keyPoint.cite.quote);
-        if (found.kind === "not_found") push("QUOTE_NOT_FOUND", `${at}.key_points[${kpIndex}].cite`, { nearest: found.nearestSentence });
-        if (found.kind === "ambiguous") push("QUOTE_AMBIGUOUS", `${at}.key_points[${kpIndex}].cite`, { occurrences: found.count });
-      });
-      // C6：关键结论里的每个数字（连同单位）都出现在所引的原文段落里
-      op.keyPoints.forEach((keyPoint, kpIndex) => {
-        if (keyPoint.cite === undefined) return;
-        const sourceText = sourceTextOf(input, state, keyPoint.cite.source_id);
-        if (sourceText === null) return;
-        const quoteNumbers = countNumbers(keyPoint.cite.quote);
-        for (const [key, count] of countNumbers(keyPoint.text)) {
-          const available = quoteNumbers.get(key) ?? 0;
-          if (available < count) {
-            push("NUMBER_NOT_IN_QUOTE", `${at}.key_points[${kpIndex}]`, { number: key.split("\u0000")[0] });
-            break;
-          }
-        }
-      });
-      // C8：可能与已有记录重复时，要逐条说明（补充它，还是确实不同）
-      const similar: Array<{ record_id: string; why: string }> = [];
-      const normalizedTitle = normalizeText(op.title);
-      for (const [recordId, record] of state.records) {
-        state.readset.record(recordId);
-        if (state.valid.get(recordId) === false) continue;
-        if (normalizeText(String(record["title"] ?? "")) === normalizedTitle) {
-          similar.push({ record_id: recordId, why: "标题规范化后相同" });
-        }
-      }
-      if (op.sourceIds.length > 0) {
-        for (const keyPoint of op.keyPoints) {
-          if (keyPoint.cite === undefined) continue;
-          const range = findQuote(sourceTextOf(input, state, keyPoint.cite.source_id) ?? "", keyPoint.cite.quote);
-          if (range.kind !== "found") continue;
-          for (const existing of storeRangesForSource(state, keyPoint.cite.source_id)) {
-            if (existing.record_id === op.recordId) continue;
-            if (rangesOverlap({ start: range.originalStart, end: range.originalEnd }, existing)) {
-              if (!similar.some((item) => item.record_id === existing.record_id)) {
-                similar.push({ record_id: existing.record_id, why: "引用了同一段原文" });
-              }
-            }
-          }
-        }
-      }
-      if (similar.length === 0) state.readset.negative("similar_title", normalizedTitle);
-      if (similar.length > 0) {
-        const unexplained = similar.filter((item) => !op.dupNotes.some((note) => note.record_id === item.record_id));
-        if (unexplained.length > 0) push("SIMILAR_EXISTS", at, { records: unexplained.map((item) => item.record_id) });
-      }
-      // C12：含模糊词的句子里要有数字或条件词
-      for (const text of [op.title, op.purpose, ...op.keyPoints.map((keyPoint) => keyPoint.text), op.detail]) {
-        for (const sentence of splitSentences(text)) {
-          const vague = countWordList(sentence, VAGUE_WORDS).size > 0;
-          if (!vague) continue;
-          const hasNumber = countNumbers(sentence).size > 0;
-          const hasCondition = countWordList(sentence, CONDITION_WORDS).size > 0;
-          if (!hasNumber && !hasCondition) push("VAGUE_WORD", at, { sentence });
-        }
-      }
-    }
+  for (const content of [...createdContents(input), ...revisedContents(input, state)]) checkContent(input, state, content, push);
+
+  input.request.ops.forEach((op, index) => {
+    const at = `ops[${index}]`;
     if (op.op === "relate") {
       // C7：支持、矛盾关系必须附理由和引文
       if ((op.type === "支持" || op.type === "矛盾") && op.cite === null) push("CITE_REQUIRED", `${at}.cite`);
@@ -551,75 +768,51 @@ function cGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
     if (op.op === "update_root_state") {
       // C10：引用的依据记录当前有效、读的是当前版本
       for (const basis of op.basis) {
-        if (state.valid.get(basis.record_id) === false || !state.records.has(basis.record_id)) {
+        if (!state.records.has(basis.record_id) || state.valid.get(basis.record_id) === false) {
           push("BASIS_INVALID", `${at}.basis`, { record: basis.record_id });
-          continue;
-        }
-        if (state.versions.get(basis.record_id) !== basis.semantic_version) {
+        } else if (state.versions.get(basis.record_id) !== basis.semantic_version) {
           push("BASIS_INVALID", `${at}.basis`, { record: basis.record_id, actual: state.versions.get(basis.record_id) });
         }
       }
     }
-  }
+  });
 
-  // C11：主题记录（同批新建、且把至少两条原有兄弟移到它下面）要链接全部子记录。
-  // 链接写法文档没定义；这里按“详细内容里出现该记录编号”实现（见文件头注释）。
+  // C11：主题记录 = 同批新建、且把至少两条原有的兄弟记录移到它下面；详细内容要用 [[编号]] 链接到它下面的每条子记录
   const topicMoves = new Map<string, string[]>();
   for (const op of input.request.ops) {
-    if (op.op === "move" && op.newParentId !== null && universe.created.has(op.newParentId)) {
-      const list = topicMoves.get(op.newParentId) ?? [];
-      list.push(op.recordId);
-      topicMoves.set(op.newParentId, list);
-    }
+    if (op.op !== "move" || op.newParentId === null) continue;
+    const topic = universe.created.get(op.newParentId);
+    if (topic === undefined || universe.created.has(op.recordId)) continue;
+    if (parentOf(state, op.recordId) !== topic.parentId) continue; // 原有的兄弟
+    const list = topicMoves.get(op.newParentId) ?? [];
+    list.push(op.recordId);
+    topicMoves.set(op.newParentId, list);
   }
   input.request.ops.forEach((op, index) => {
     if (op.op !== "create") return;
     const moved = topicMoves.get(op.recordId) ?? [];
     if (moved.length < 2) return;
-    const missing = moved.filter((childId) => !op.detail.includes(childId));
+    const childSet = new Set([...plannedChildren(universe, state, op.recordId), ...moved]);
+    const links = recordLinks(op.detail);
+    const missing = [...childSet].filter((childId) => !links.has(childId)).sort();
     if (missing.length > 0) push("TOPIC_MISSING_CHILD", `ops[${index}].detail`, { missing });
-    // C14：只有在父记录的直接子节点数超过过宽阈值时，才允许建主题记录
-    const parentId = op.parentId;
-    if (parentId !== null) {
-      const parentChildren = plannedChildren(universe, state, parentId).length;
-      if (parentChildren <= TOO_WIDE_THRESHOLD) push("NOT_TOO_WIDE", `ops[${index}]`);
+    // C14：只有直接子节点数超过过宽阈值的记录，才允许在它下面新建主题记录
+    if (op.parentId !== null) {
+      const parentChildren = childrenOf(state, op.parentId).length;
+      state.readset.record(op.parentId);
+      if (parentChildren <= TOO_WIDE_THRESHOLD) push("NOT_TOO_WIDE", `ops[${index}]`, { children: parentChildren, threshold: TOO_WIDE_THRESHOLD });
     }
   });
 
   // D1（并 ①）：取代时要在同一次提交里写明每个子节点的去向，且与实际子节点集合一致
-  for (const { op, at } of rows) {
-    if (op.op !== "supersede") continue;
+  input.request.ops.forEach((op, index) => {
+    if (op.op !== "supersede") return;
     const actualChildren = childrenOf(state, op.oldId).sort();
     const planned = op.children.map((child) => child.child_id).sort();
     if (actualChildren.length !== planned.length || actualChildren.some((id, i) => id !== planned[i])) {
-      errors.push(error("SUPERSEDE_CHILDREN_UNRESOLVED", at, { missing: actualChildren.filter((id) => !planned.includes(id)) }));
+      errors.push(error("SUPERSEDE_CHILDREN_UNRESOLVED", `ops[${index}]`, { missing: actualChildren.filter((id) => !planned.includes(id)) }));
     }
-  }
-
-  // C9 挂载候选：父节点必须在令牌范围内（B4 已覆盖）；这里不重复。
-  // C13：大寫缩写的解释（文档没定“同句括号解释”的具体形态；按 ABBR（ / ABBR( 判定）。
-  for (const { op, at } of rows) {
-    if (op.op !== "create") continue;
-    const texts = [op.title, op.purpose, op.detail, ...op.keyPoints.map((keyPoint) => keyPoint.text)];
-    for (const text of texts) {
-      for (const match of text.matchAll(/\b[A-Z][A-Z0-9]+\b/g)) {
-        const abbreviation = match[0];
-        if (abbreviation === undefined) continue;
-        const explained = new RegExp(`${abbreviation}\\s*[（(]`, "u").test(text);
-        if (explained) continue;
-        let existsElsewhere = false;
-        for (const [recordId, record] of state.records) {
-          state.readset.record(recordId);
-          const haystack = `${String(record["title"] ?? "")} ${String(record["purpose"] ?? "")} ${String(record["detail"] ?? "")}`;
-          if (new RegExp(`${abbreviation}\\s*[（(]`, "u").test(haystack)) existsElsewhere = true;
-        }
-        if (!existsElsewhere) {
-          state.readset.negative("no_abbr_explanation", abbreviation);
-          push("ABBR_UNDEFINED", at, { abbreviation });
-        }
-      }
-    }
-  }
+  });
 
   return { errors, questions: [], warnings: [], skippedOpIndexes: [], answersByOp: new Map() };
 }
@@ -644,16 +837,18 @@ function dGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
   const questions: QuestionDraft[] = [];
   const answersByOp = new Map<number, string>();
 
+  // 问人规则针对的是 Agent 的写入；你自己的写入（例如评审里的修改后接受）不问你
+  const agentWrite = input.request.actor !== "user";
   input.request.ops.forEach((op, index) => {
+    if (!agentWrite) return;
     const at = `ops[${index}]`;
     if (op.op === "revise") {
-      const aspectAuthor = state.authors.get(`${op.recordId}\u0000${op.aspect}`);
-      if (aspectAuthor === "user") questions.push({ code: "ASK_USER_EDITED", ask: `要用 Agent 的写法覆盖你亲手改过的这处内容吗？（${at}）`, at, opIndex: index });
+      // D3：这条记录任何一处最后的作者是你，就算
+      if (userEditedAny(state, op.recordId)) questions.push({ code: "ASK_USER_EDITED", ask: `要用 Agent 的写法覆盖你亲手改过的这处内容吗？（${at}）`, at, opIndex: index });
       if (state.marked.get(op.recordId) === true) questions.push({ code: "ASK_USER_DECISION", ask: `要修订你的决定吗？（${at}）`, at, opIndex: index });
     }
     if (op.op === "supersede") {
-      const anyUserAuthor = [...state.authors.entries()].some(([key, author]) => key.startsWith(`${op.oldId}\u0000`) && author === "user");
-      if (anyUserAuthor) questions.push({ code: "ASK_USER_EDITED", ask: `要用新记录取代你亲手改过的记录吗？（${at}）`, at, opIndex: index });
+      if (userEditedAny(state, op.oldId)) questions.push({ code: "ASK_USER_EDITED", ask: `要用新记录取代你亲手改过的记录吗？（${at}）`, at, opIndex: index });
       if (state.marked.get(op.oldId) === true) questions.push({ code: "ASK_USER_DECISION", ask: `要取代你的决定吗？（${at}）`, at, opIndex: index });
     }
     if (op.op === "mark_decision" && !op.marked && state.marked.get(op.recordId) === true) {
@@ -667,7 +862,7 @@ function dGroup(input: CheckInput, state: CurrentState, universe: Universe): Che
       }
     }
     if (op.op === "relate" && op.type === "矛盾") {
-      if (isUserConfirmed(state, op.from) && isUserConfirmed(state, op.to)) {
+      if (isUserConfirmed(input.store, state, op.from) && isUserConfirmed(input.store, state, op.to)) {
         questions.push({ code: "ASK_CONFIRMED_CONFLICT", ask: `要把两条你确认过的记录标成矛盾吗？（${at}）`, at, opIndex: index });
       }
     }

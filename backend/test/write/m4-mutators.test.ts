@@ -343,7 +343,7 @@ describe("T-34 读集", () => {
       for (const entry of readset.records) {
         expect(entry.semantic_version).toBe(store.semanticVersion(entry.record_id) ?? -1);
       }
-      expect(readset.negatives.some((entry) => entry.startsWith("similar_title:"))).toBe(true);
+      expect(readset.negatives.some((entry) => entry.startsWith("title:"))).toBe(true);
     } finally {
       cleanup();
     }

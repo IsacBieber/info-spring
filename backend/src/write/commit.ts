@@ -11,6 +11,8 @@ import type { NewEvent, RevisedValue } from "../../../shared/schema/events";
 import { requestFingerprint } from "../../../shared/text";
 import type { Store } from "../store/store";
 import { runChecks, type QuestionDraft } from "./checks";
+import { relatedRecords } from "./related";
+import { readKeys, writeKeysForEvent } from "./rwkeys";
 import { resolveRequest, type PlannedOp, type ResolvedRequest } from "./resolve";
 
 export interface CommitOptions {
@@ -332,30 +334,21 @@ export function commit(store: Store, rawRequest: unknown, options: CommitOptions
   const { events, changed } = eventsFromPlans(resolved, store, options, skipped, checks.answersByOp);
   const created = Object.fromEntries(resolved.createdByTemp) as Record<string, string>;
 
-  const receipt: CommitResult = { ok: true, created, changed, warnings: checks.warnings };
+  // H3：与新内容引了重叠原文的全部记录，加检索最相关的 3 条（写入前算，排除本批改到的记录）
+  const related = relatedRecords(store, resolved, new Set(changed));
+  const receipt: CommitResult = { ok: true, created, changed, warnings: checks.warnings, related };
+  // 读集（规则总表 2.3）：令牌里读过的 + 程序检查读到的 + “不存在”类结论；写键要在写入前算（看旧内容）
+  const reads = readKeys(
+    [...tokenRecords.map((read) => read.record_id), ...(checks.readset?.records.keys() ?? [])],
+    checks.readset?.negatives ?? [],
+  );
+  const writeKeys = events.map((event) => writeKeysForEvent(store, event));
   store.appendEvents(events, {
     extraWrites: () => {
       for (const questionId of Object.keys(request.answers)) store.markQuestionAnswered(questionId);
       const lastSeq = store.eventCount();
       const firstSeq = lastSeq - events.length + 1;
-      const readIds = [...tokenRecords.map((read) => read.record_id)];
-      events.forEach((event, index) => {
-        const payload = event.payload as unknown as Record<string, unknown>;
-        const writes = new Set<string>();
-        for (const key of ["record_id", "old_id", "new_id", "from", "to", "parent_id", "new_parent_id"]) {
-          const value = payload[key];
-          if (typeof value === "string") writes.add(value);
-        }
-        const children = payload["children"];
-        if (Array.isArray(children)) {
-          for (const child of children) {
-            if (typeof child === "object" && child !== null && typeof (child as { child_id?: unknown }).child_id === "string") {
-              writes.add(String((child as { child_id: string }).child_id));
-            }
-          }
-        }
-        store.saveRwset(firstSeq + index, readIds, [...writes]);
-      });
+      writeKeys.forEach((writes, index) => store.saveRwset(firstSeq + index, reads, writes));
       store.saveResponse(requestId, fullFingerprint, receipt, lastSeq);
       store.recordCall({
         call_id: callId,

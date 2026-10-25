@@ -137,9 +137,13 @@ function resolveCite(cite: unknown, sourceByTemp: ReadonlyMap<string, string>): 
   const input = cite as { source?: unknown; quote?: unknown };
   const sourceRef = typeof input.source === "string" ? input.source : "";
   const quote = typeof input.quote === "string" ? input.quote : "";
-  const sourceId = sourceByTemp.get(sourceRef);
-  if (sourceId === undefined) throw new Error(`FORMAT_INVALID：引文引用了不存在的原文 ${sourceRef}`);
-  return { source_id: sourceId, quote };
+  // 临时名换成本批原文的编号；不是临时名的就是已收录原文的编号，存在与否由 B6 查。
+  if (sourceRef.startsWith("$")) {
+    const sourceId = sourceByTemp.get(sourceRef);
+    if (sourceId === undefined) throw new Error(`FORMAT_INVALID：引文引用了不存在的原文 ${sourceRef}`);
+    return { source_id: sourceId, quote };
+  }
+  return { source_id: sourceRef, quote };
 }
 
 function resolveKeyPoints(
@@ -189,7 +193,7 @@ export function resolveRequest(request: CommitRequest, options: ResolveOptions):
       kind: source.kind,
       locator: source.locator,
       text: source.text,
-      previous_source_id: null,
+      previous_source_id: source.previous ?? null,
       tempName: source.as,
     });
   }
@@ -241,7 +245,10 @@ export function resolveRequest(request: CommitRequest, options: ResolveOptions):
           op: "revise",
           recordId: resolveRecord(op.target),
           aspect: op.aspect,
-          value: op.value,
+          value:
+            op.value !== null && typeof op.value === "object" && op.value.cite !== undefined
+              ? { ...op.value, cite: resolveCite(op.value.cite, sourceByTemp) }
+              : op.value,
         });
         break;
       }

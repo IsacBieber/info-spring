@@ -42,6 +42,8 @@ export const SourceInputSchema = z
     kind: z.enum(["会话", "文件", "网址", "手动"]),
     locator: z.string().min(1),
     text: z.string().min(1),
+    /** 这份原文是某份已收录原文的新版时，写旧版的编号（矩阵“收录新版原文”一行）。 */
+    previous: z.string().min(1).optional(),
   })
   .strict();
 
@@ -192,6 +194,14 @@ export interface CommitReceipt {
   readonly created: Record<string, string>;
   readonly changed: readonly string[];
   readonly warnings: readonly ErrorDetail[];
+  /** H3：与新内容引了重叠原文的全部记录，加检索最相关的 3 条。 */
+  readonly related?: readonly RelatedRecord[];
+}
+
+export interface RelatedRecord {
+  readonly record_id: string;
+  readonly title: string;
+  readonly why: "引了重叠的原文" | "检索相关";
 }
 
 export interface CommitFailure {

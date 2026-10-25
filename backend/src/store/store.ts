@@ -647,12 +647,28 @@ export class Store {
     return this.nextCounter("seq.run");
   }
 
+  /**
+   * 新记录编号。跳过任何出现过的编号（含已作废事件里的），保证编号永不重复：
+   * 计数器只是起点，库里已有的编号（迁移、测试直接写入的事件）一律避开。
+   */
   nextRecordId(): string {
-    return `r${this.nextCounter("seq.record")}`;
+    for (;;) {
+      const id = `r${this.nextCounter("seq.record")}`;
+      const used = this.db
+        .query("SELECT 1 FROM events WHERE type = 'record_created' AND json_extract(payload, '$.record_id') = ? LIMIT 1")
+        .get(id);
+      if (used === null) return id;
+    }
   }
 
   nextRelationId(): string {
-    return `rel${this.nextCounter("seq.relation")}`;
+    for (;;) {
+      const id = `rel${this.nextCounter("seq.relation")}`;
+      const used = this.db
+        .query("SELECT 1 FROM events WHERE type = 'relation_added' AND json_extract(payload, '$.relation_id') = ? LIMIT 1")
+        .get(id);
+      if (used === null) return id;
+    }
   }
 
   nextQuestionId(): string {
@@ -758,6 +774,26 @@ export class Store {
 
   markQuestionAnswered(questionId: string): void {
     this.db.query("UPDATE questions SET answered = 1 WHERE question_id = ?").run(questionId);
+  }
+
+  /** 一份原文的全文；不存在则为 null。 */
+  sourceText(sourceId: string): string | null {
+    const row = this.db.query("SELECT text FROM sources WHERE source_id = ?").get(sourceId) as { text: string } | null;
+    return row?.text ?? null;
+  }
+
+  /**
+   * 这条记录最后一条内容事件（新建、修订、更新现状）来自哪个被接受的改动；不是来自评审则为 null。
+   * 你确认过的记录（规则总表 2.3）里“当前内容版本是你在评审中接受的”用它判断。作废的事件不算。
+   */
+  lastContentEventVia(recordId: string): string | null {
+    const row = this.db
+      .query(
+        "SELECT e.via AS via FROM events e WHERE e.type IN ('record_created', 'content_revised', 'root_state_updated') " +
+          "AND json_extract(e.payload, '$.record_id') = ? AND e.seq NOT IN (SELECT seq FROM voided) ORDER BY e.seq DESC LIMIT 1",
+      )
+      .get(recordId) as { via: string | null } | null;
+    return row?.via ?? null;
   }
 
   /** 当前语义版本（B5 的版本守卫用）。 */
