@@ -32,3 +32,17 @@ export async function op<T = unknown>(name: string, input: Record<string, unknow
 
 /** 第一条错误的中文原因。 */
 export const reasonOf = (result: ApiResult<unknown>): string => (result.ok ? "" : result.errors[0]?.reason ?? "操作失败")
+
+/** 写接口（不带库操作语义的，比如保存设置）：失败不抛错，结果里带中文原因。 */
+export async function postJson<T = unknown>(path: string, body: unknown): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-spring-token": token },
+      body: JSON.stringify(body),
+    })
+    return (await response.json()) as ApiResult<T>
+  } catch {
+    return { ok: false, errors: [{ code: "NETWORK", at: path, reason: "连不上 Info Spring 服务", next: "确认服务在运行（spring web），再试" }] }
+  }
+}

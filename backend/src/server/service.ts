@@ -12,7 +12,9 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Library } from "../engine/library";
 import type { Entry } from "../ops/context";
+import { configPath, readClockOffset, readSavedHome, readTheme, writeClockOffset, writeSavedHome, writeTheme, type Theme } from "./config";
 import { dispatch, type Call, type DispatchResult } from "./dispatch";
+import { checkHome, listDirs, makeDir } from "./fs-browse";
 import { hasWeb, webFile } from "./web-files";
 
 export interface ServiceInfo {
@@ -83,7 +85,9 @@ export function startService(library: Library, home: string, options: ServiceOpt
   const existing = readServiceLock(home);
   if (existing !== null && (existing.pid === process.pid || alive(existing.pid))) throw new Error("这个库已经有服务在运行");
   const token = crypto.randomUUID();
-  const clock = options.clock ?? (() => new Date().toISOString());
+  // 系统时钟可能不准（这台机器没 root 校不了 NTP），网页的浏览器时间反过来补偿；只影响之后写入的事件
+  let clockOffsetMs = readClockOffset();
+  const clock = options.clock ?? (() => new Date(Date.now() + clockOffsetMs).toISOString());
   const clients = new Set<SseClient>();
   let published = library.state.seq;
 
@@ -146,6 +150,55 @@ export function startService(library: Library, home: string, options: ServiceOpt
         return Response.json(run({ op: String(body.op ?? ""), input: (body.input as Record<string, unknown> | undefined) ?? {}, actor, entry, reviewSession: typeof body.session === "string" ? body.session : null }));
       }
       if (url.pathname === "/api/health") return Response.json({ ok: true, seq: library.state.seq });
+      // 设置页：当前库位置 + 文件夹浏览（只在服务侧读盘，浏览器拿不到本机路径）
+      if (url.pathname === "/api/library" && request.method === "GET") {
+        return Response.json({ ok: true, result: { home, saved: readSavedHome(), config: configPath() } });
+      }
+      if (url.pathname === "/api/settings" && request.method === "GET") {
+        return Response.json({ ok: true, result: { theme: readTheme() } });
+      }
+      if (url.pathname === "/api/settings/theme" && request.method === "POST") {
+        const origin = request.headers.get("origin");
+        if (!authorized || (origin !== null && origin !== url.origin)) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "token", reason: "口令或来源不对", next: null }] }, { status: 403 });
+        const body = (await request.json()) as { theme?: unknown };
+        const theme = body.theme;
+        if (theme !== "system" && theme !== "light" && theme !== "dark") return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "theme", reason: "只有 system / light / dark", next: null }] });
+        writeTheme(theme as Theme);
+        return Response.json({ ok: true, result: { theme } });
+      }
+      if (url.pathname === "/api/clock" && request.method === "GET") {
+        return Response.json({ ok: true, result: { system: new Date().toISOString(), corrected: clock(), offsetMs: clockOffsetMs } });
+      }
+      if (url.pathname === "/api/clock/sync" && request.method === "POST") {
+        const origin = request.headers.get("origin");
+        if (!authorized || (origin !== null && origin !== url.origin)) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "token", reason: "口令或来源不对", next: null }] }, { status: 403 });
+        const body = (await request.json()) as { nowMs?: unknown };
+        const claimed = typeof body.nowMs === "number" ? body.nowMs : Number.NaN;
+        if (!Number.isFinite(claimed)) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "nowMs", reason: "没带浏览器时间", next: null }] });
+        const drift = claimed - Date.now();
+        if (Math.abs(drift) > 3_600_000) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "nowMs", reason: "浏览器与服务器时间差超过一小时，不校准，先确认两边日期", next: null }] });
+        clockOffsetMs = drift;
+        writeClockOffset(drift);
+        return Response.json({ ok: true, result: { offsetMs: drift, system: new Date().toISOString(), corrected: clock() } });
+      }
+      if (url.pathname === "/api/fs/dirs" && request.method === "GET") {
+        return Response.json(listDirs(url.searchParams.get("path")));
+      }
+      if (url.pathname === "/api/fs/mkdir" && request.method === "POST") {
+        const origin = request.headers.get("origin");
+        if (!authorized || (origin !== null && origin !== url.origin)) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "token", reason: "口令或来源不对", next: null }] }, { status: 403 });
+        const body = (await request.json()) as { path?: unknown };
+        return Response.json(makeDir(typeof body.path === "string" ? body.path : ""));
+      }
+      if (url.pathname === "/api/library/home" && request.method === "POST") {
+        const origin = request.headers.get("origin");
+        if (!authorized || (origin !== null && origin !== url.origin)) return Response.json({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "token", reason: "口令或来源不对", next: null }] }, { status: 403 });
+        const body = (await request.json()) as { path?: unknown };
+        const checked = checkHome(typeof body.path === "string" ? body.path : "");
+        if (!checked.ok) return Response.json(checked);
+        writeSavedHome(checked.result.path);
+        return Response.json({ ok: true, result: { home: checked.result.path, restart: true } });
+      }
       if (url.pathname === "/api/events" && request.method === "GET") return sse(Number(url.searchParams.get("since") ?? library.state.seq));
       const read = WEB_READS[url.pathname];
       if (read !== undefined && request.method === "GET") {

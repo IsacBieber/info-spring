@@ -1,6 +1,6 @@
 import { FilePlus, FolderPlus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { BAR, CollapseButton } from "@/components/PaneButtons"
+import { BAR, CollapseButton, FOOT } from "@/components/PaneButtons"
 import { cn } from "@/lib/utils"
 import { FolderTree, NoteRow } from "@/pages/notes/FolderTree"
 import { useNotes } from "@/pages/notes/useNotes"
@@ -22,7 +22,7 @@ export function NotesPane() {
         <div className="px-2 pt-4 pb-1 text-badge text-muted-foreground">文件夹</div>
         <FolderTree parent={null} depth={0} folders={folders} notes={notes} current={note?.id} onOpen={open} onNewNote={create} onNewFolder={createFolder} onRename={renameFolder} />
       </nav>
-      <div className="flex gap-1 border-t p-2">
+      <div className={cn("flex gap-1 px-2", FOOT)}>
         <Button variant="ghost" size="sm" className="flex-1 justify-start text-muted-foreground hover:text-foreground" onClick={() => create(null)}>
           <FilePlus className="size-4" />新建笔记
         </Button>

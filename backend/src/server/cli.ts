@@ -18,13 +18,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Library } from "../engine/library";
 import { callService, ensureService } from "./client";
+import { readSavedHome } from "./config";
 import { McpConnection, startMcpServer } from "./mcp";
 import { startService } from "./service";
 import { SCENE_TEXT, type Scene } from "./tools";
 import { defaultWebRoot } from "./web-files";
 
+/** 库在哪：SPRING_HOME > 设置页保存的位置 > ~/info-spring。 */
 export function libraryHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env["SPRING_HOME"] ?? join(homedir(), "info-spring");
+  return env["SPRING_HOME"] ?? readSavedHome() ?? join(homedir(), "info-spring");
 }
 
 function emit(value: unknown): void {

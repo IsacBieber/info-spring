@@ -5,6 +5,7 @@ import { zh } from "@blocknote/core/locales"
 import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
+import { FOOT } from "@/components/PaneButtons"
 import { noteSchema } from "@/lib/noteSchema"
 import { op } from "@/lib/api"
 import { usePersistentState } from "@/lib/usePersistentState"
@@ -116,7 +117,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         </div>
         {chars === 0 && <p className="px-[54px] text-muted-foreground">直接写，或粘贴文字和图片。</p>}
       </div>
-      <footer className="flex justify-center gap-3 border-t px-4 py-2 text-meta text-muted-foreground">
+      <footer className={cn("flex justify-center gap-3 px-4 text-meta text-muted-foreground", FOOT)}>
         <span className="tabular-nums">{chars} 字</span>
         <span className={cn(status === "conflict" && "text-destructive")}>
           {status === "saved" ? "已保存" : status === "saving" ? "正在保存…" : "没保存：这篇笔记在别处改过，刷新页面看最新版本"}

@@ -9,6 +9,9 @@ export const GLIDE = "duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-red
 // 所有顶栏统一高度，保证主导航、目录栏、内容区的第一条横线连成一线
 export const BAR = "h-12 shrink-0 border-b"
 
+// 所有底栏统一高度（与顶栏同一个数），保证目录栏与内容区最后一条横线也连成一线
+export const FOOT = "h-12 shrink-0 items-center border-t"
+
 const iconButton = "grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
 
 // 收起当前页的目录栏（放在目录栏顶部）
