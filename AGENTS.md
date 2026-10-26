@@ -73,7 +73,7 @@ cd frontend && SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
 
 ## 红线
 
-- 不要动 `~/.dsh/skills/**` 和 `~/.dsh/AGENTS.md`（那是用户本人的）。
+- 开发时不要动 `~/.dsh/skills/**`、`~/.dsh/AGENTS.md` 和其他 Agent 的全局指令文件（那是用户本人的）。唯一的例外是安装提示词第 5 步写的那一段，它前后有 `info-spring:start` / `info-spring:end` 标记，只动标记之间的内容。
 - 不要把设计稿、研究资料、截图塞回仓库（它们已被移出，历史里还有）。`docs/design/` 只留被测试校验的两份。
 - 不要给仓库加新的发布分支；`main` 之外的分支一律视为临时实验。
 - 不要为了让内容通过检查规则去绕规则（自动替用户回答“问人”、往原文里加字凑条件、编造缩写解释）。规则拦下来的，要么改内容，要么问用户。
