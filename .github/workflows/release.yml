@@ -15,6 +15,12 @@ jobs:
           - os: windows-latest
             target: bun-windows-x64
             out: spring-windows-x64.exe
+          - os: macos-latest
+            target: bun-darwin-arm64
+            out: spring-darwin-arm64
+          - os: macos-latest
+            target: bun-darwin-x64
+            out: spring-darwin-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
