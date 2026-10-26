@@ -1,1 +1,0 @@
-MUTANT_RETURNED {'signed_tokens': 4, 'rule_sets': 1831, 'snapshots': 29296, 'root_updates': 117184, 'random_compound_updates': 1000, 'differences': 0, 'counterexamples_checked': ['conflict_does_not_explode', 'cycle_cannot_self_ground']}

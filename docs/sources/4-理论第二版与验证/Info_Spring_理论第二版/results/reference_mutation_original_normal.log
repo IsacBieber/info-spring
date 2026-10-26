@@ -1,8 +1,0 @@
-Traceback (most recent call last):
-  File "<string>", line 1, in <module>
-    import runpy; n=runpy.run_path('/mnt/data/info_spring_theory_v2_20261024/inputs/verify_unified_original.py'); f=n['check_signed_support']; f.__globals__['reference_closed_intersection']=lambda *a:0; print('MUTANT_RETURNED',f())
-                                                                                                                                                                                                                                   ~^^
-  File "/mnt/data/info_spring_theory_v2_20261024/inputs/verify_unified_original.py", line 83, in check_signed_support
-    assert local == reference_closed_intersection(changed, rules, n)
-           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-AssertionError
