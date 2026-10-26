@@ -105,7 +105,7 @@ function doCommit(actor: string, at: string, req: Record<string, unknown>): { ok
     const sims = ((res as any).errors ?? []).filter((e: any) => e.code === "SIMILAR_EXISTS");
     if (sims.length > 0) {
       const notes = sims.flatMap((e: any) => ((e.records ?? []) as string[]).map((r: string) => ({ record: r, note: `旧库已有独立记录（请求号 ${String(req.request_id)}），与之确实不同：成文于旧库不同时期，按迁移原样保留` })));
-      const ops2 = ((req.ops ?? []) as any[]).map((o) => (o.op === "create" ? { ...o, dup_notes: [...(o.dup_notes ?? []), ...notes.filter((d) => !(o.dup_notes ?? []).some((x: any) => x.record === d.record))] } : o));
+      const ops2 = ((req.ops ?? []) as any[]).map((o) => (o.op === "create" ? { ...o, dup_notes: [...(o.dup_notes ?? []), ...notes.filter((d: any) => !(o.dup_notes ?? []).some((x: any) => x.record === d.record))] } : o));
       res = commit(ctx(actor, at), { ...req, ops: ops2 } as any);
     }
   }
@@ -116,7 +116,10 @@ function doCommit(actor: string, at: string, req: Record<string, unknown>): { ok
 {
   const byTitle = new Map<string, string[]>();
   for (const r of lib.state.records.values()) byTitle.set(r.title, [...(byTitle.get(r.title) ?? []), r.id]);
-  for (const n of nodes) if (!isMapped(n.id) && (byTitle.get(cleanTitle(n.title))?.length ?? 0) === 1) newId.set(n.id, byTitle.get(cleanTitle(n.title))![0]);
+  for (const n of nodes) {
+    const hit = byTitle.get(cleanTitle(n.title));
+    if (!isMapped(n.id) && hit && hit.length === 1 && hit[0]) newId.set(n.id, hit[0]);
+  }
   save();
 }
 
