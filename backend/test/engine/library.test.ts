@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NewEvent } from "../../../shared/schema/events";
 import { Library } from "../../src/engine/library";
-import { advancedScenario, baseScenario } from "../fixtures/scenario";
-import { generate } from "../gen/generator";
+import { advancedScenario, baseScenario } from "../support/scenario";
+import { generate } from "../support/generator";
 
 function tempDir(): { path: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "spring-lib-"));

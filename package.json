@@ -9,7 +9,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun scripts/build.ts",
-    "test:perf": "bun backend/test/perf/t90.ts"
+    "test:perf": "bun scripts/perf.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

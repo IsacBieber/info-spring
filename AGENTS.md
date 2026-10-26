@@ -29,7 +29,8 @@
 | `backend/src/server/` | 常驻服务（`service.ts`）、操作表与权限（`ops-table.ts`、`dispatch.ts`）、MCP（`mcp.ts`、`tools.ts`）、命令行（`cli.ts`、`client.ts`） |
 | `shared/` | 前后端共用：事件和请求的结构（`schema/`）、文字处理（`text.ts`）、版面常数（`layout.json`） |
 | `frontend/src/` | 网页（React）。`state/data.tsx` 从 `/api/snapshot` 取全库，`lib/api.ts` 发写操作 |
-| `scripts/` | `build.ts` 打包（网页内嵌进可执行文件），`deploy.sh` 部署 |
+| `scripts/` | `build.ts` 打包（网页内嵌进可执行文件），`deploy.sh` 部署，`perf.ts` 性能验收（手动跑，`bun run test:perf`，造库要几分钟） |
+| `backend/test/` | 和源码一一对应：`engine/`、`rules/`、`ops/`、`server/`、`shared/`；`conformance/` 对照 `docs/design/` 的两份文档；`build/` 打包出单文件再跑一遍；`support/` 是共用的工具（临时库、固定场景、随机事件生成器、按定义直接算的参考实现） |
 
 ## 不能破的规矩
 

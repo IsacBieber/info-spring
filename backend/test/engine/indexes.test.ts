@@ -5,8 +5,8 @@ import { bigrams, explainedAbbreviations, normalizeText } from "../../../shared/
 import { apply } from "../../src/engine/apply";
 import { restoreState, serializeState } from "../../src/engine/snapshot";
 import { buildTextIndexes, createState, Index, recordText, type LibraryState } from "../../src/engine/state";
-import { asStoredEvents } from "../fixtures/scenario";
-import { generate } from "../gen/generator";
+import { asStoredEvents } from "../support/scenario";
+import { generate } from "../support/generator";
 
 function expectedIndexes(state: LibraryState): Record<string, Array<[string, string[]]>> {
   const build = (fill: (index: Index) => void): Array<[string, string[]]> => {
