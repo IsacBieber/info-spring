@@ -1,10 +1,13 @@
-# AGENTS.md — 在这个仓库里干活之前先读
+# AGENTS.md — 在这个仓库里写代码之前先读
+
+这份是**开发守则**，给改 Info Spring 代码的人和 AI 看。Info Spring 的使用说明不在这里：它在 MCP 工具描述和工具返回里（`backend/src/server/tools.ts`），用户怎么装见 `docs/安装提示词.md`。
 
 ## 唯一发布线
 
 - **只有 `main` 是发布线，也是唯一的构建来源。** 不要从其他分支构建、部署，也不要把别的分支内容混进来。
 - 新改动直接在 `main` 上做；做实验可以开分支，但**部署只认 `main`**。
-- 部署完要把 `main` 推到 GitHub（`IsacBieber/info-spring`）。
+- 远程仓库是 `IsacBieber/info-spring`。开工前先 `git fetch`：用户在家（Windows）和公司（Linux 服务器）两处开发，另一边可能刚推过。
+- 发版：推一个 `v` 开头的标签，`.github/workflows/release.yml` 会编出 Windows、Linux 两个单文件程序挂到 Releases。
 
 ## 改完怎么算完（两条都过才算）
 
@@ -15,22 +18,62 @@
 
 **不要绕过这个脚本手工 `cp` 二进制**——历史上就是手工换包，把缺接口的包换上去、网页设置页 404。
 
+## 代码在哪
+
+| 位置 | 做什么 |
+|---|---|
+| `backend/src/engine/` | 内存里的当前状态。`state.ts` 是状态的形状，`apply.ts` 是**唯一**把事件套到状态上的函数，`library.ts` 是唯一写入口（追加事件 + 套用，一个事务，失败整体回滚），另有快照、摘要、视图 |
+| `backend/src/persist/` | SQLite 账本：事件、原文、调用记录、快照。只追加，表上有触发器禁止改删 |
+| `backend/src/rules/` | 写入检查，一条规则一个函数（B/C/D 组），编号对应《程序规则总表》 |
+| `backend/src/ops/` | 各个操作：读（`read.ts`）、写（`write.ts`）、复核（`review.ts`）、评审（`queue.ts`）、笔记、网页取数（`web.ts`）、维护 |
+| `backend/src/server/` | 常驻服务（`service.ts`）、操作表与权限（`ops-table.ts`、`dispatch.ts`）、MCP（`mcp.ts`、`tools.ts`）、命令行（`cli.ts`、`client.ts`） |
+| `shared/` | 前后端共用：事件和请求的结构（`schema/`）、文字处理（`text.ts`）、版面常数（`layout.json`） |
+| `frontend/src/` | 网页（React）。`state/data.tsx` 从 `/api/snapshot` 取全库，`lib/api.ts` 发写操作 |
+| `scripts/` | `build.ts` 打包（网页内嵌进可执行文件），`deploy.sh` 部署 |
+
+## 不能破的规矩
+
+- **库只追加。** 不改、不删任何事件；“改”就是追加一条新事件。当前状态全由 `apply` 从事件算出，不另存派生值。
+- **执行者由入口决定，不看请求里自报的身份。** 网页是 `user`；MCP 和命令行是 `agent:<SPRING_MODEL>`。评审决定、撤回、笔记、设置只能从网页做；改记录只能由 Agent 做。
+- **业务代码不取当前时间。** 时间由入口给（`OpContext.at`），同样的输入一定得到同样的结果。事件时间只供显示，不参与任何判断。
+- **服务只听本机。** 只监听 `127.0.0.1`，只接受本机 Host（防 DNS 重绑定）；网页写操作要口令且要同源。新加接口照这个来。
+
+## 常见改动要动哪几处
+
+- **加一种事件：** `shared/schema/events.ts`（类型和 `ALL_EVENT_TYPES`）、`shared/schema/event-schemas.ts`（zod）、`backend/src/engine/apply.ts`（怎么套用）；状态里新加了字段的话，`engine/snapshot.ts` 也要能存能还原。补测试，`bun test` 里的引擎对照、快照、重放测试会把漏掉的地方查出来。
+- **加或改一条写入规则：** `backend/src/rules/` 对应组的文件；新错误码写进 `shared/schema/errors.ts`，并同步《程序规则总表》附录（测试会对照两边的码一一对应）。
+- **改 MCP 工具描述或场景说明：** `backend/src/server/tools.ts`，**必须同步改** `docs/design/2026-10-26-Agent接入.md` 第 2、4 节，测试逐字比对。
+- **网页要一个新读接口：** 在 `ops/` 写操作，登记到 `server/ops-table.ts` 的 `readOps`，再在 `service.ts` 的 `WEB_READS` 给它一个路径。写操作登记到 `userOps`，网页经 `/api/op` 调用。
+
+## 本地开发
+
+**不要拿用户的真实库做开发测试。** 用一个临时目录当库：
+
+```text
+SPRING_HOME=<临时目录> SPRING_MODEL=dev bun backend/src/server/cli.ts serve     # 起服务（源码直接跑）
+```
+
+前端热更新：从 `<临时目录>/service.lock` 读出端口和口令，再
+
+```text
+cd frontend && SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
+```
+
+`/api` 会转给服务。改了后端要重启服务，端口会变，前端开发服务器也要跟着重启。
+
 ## 端口每次会变
 
 服务重启后端口是随机的，以 `spring web` 打印的地址为准；别人的旧标签页会失效，这是正常的。
-
-## 文档和代码必须一致
-
-`backend/test/mcp/**` 会逐字校验 MCP 工具描述与 `docs/design/2026-10-26-Agent接入.md` 第 2 节。**改工具描述必须同步改文档**，否则测试会红。
 
 ## 库数据
 
 - 库在 `~/info-spring`（可用 `SPRING_HOME` 覆盖），是只追加的事件账本。
 - 换程序、回滚程序都**不影响库数据**；但不要 `rm -rf` 这个目录，也不要在服务运行时手工改库文件。
-- 备份：`spring backup`（就是复制整个库目录）。
+- 备份：`spring backup`。
 
 ## 红线
 
 - 不要动 `~/.dsh/skills/**` 和 `~/.dsh/AGENTS.md`（那是用户本人的）。
-- 不要把设计稿、研究资料、截图塞回仓库（它们已被移出，历史里还有）。
+- 不要把设计稿、研究资料、截图塞回仓库（它们已被移出，历史里还有）。`docs/design/` 只留被测试校验的两份。
 - 不要给仓库加新的发布分支；`main` 之外的分支一律视为临时实验。
+- 不要为了让内容通过检查规则去绕规则（自动替用户回答“问人”、往原文里加字凑条件、编造缩写解释）。规则拦下来的，要么改内容，要么问用户。

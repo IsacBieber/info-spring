@@ -84,9 +84,11 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
     }
     case "backup":
     case "export": {
-      const path = argv[1] ?? join(home, command === "backup" ? "backup.db" : "export.json");
-      const result = await callService(home, "cli", { op: command, input: { path } });
-      return say(result.ok, `${command === "backup" ? "已备份到" : "已导出到"}：${path}`, result, json);
+      // 备份不给位置时由服务定：库旁边 backups/，文件名带时间（备份不能覆盖已有的文件）
+      const path = argv[1] ?? (command === "export" ? join(home, "export.json") : undefined);
+      const result = await callService(home, "cli", { op: command, input: path === undefined ? {} : { path } });
+      const written = (result.result as { path?: string } | undefined)?.path ?? path ?? "";
+      return say(result.ok, `${command === "backup" ? "已备份到" : "已导出到"}：${written}`, result, json);
     }
     case "": {
       emit({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "argv", reason: "缺少操作名", next: "spring guide 开始" }] });
