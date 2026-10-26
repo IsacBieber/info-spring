@@ -110,6 +110,8 @@ export function startService(library: Library, home: string, options: ServiceOpt
   const run = (call: Omit<Call, "at">): DispatchResult => {
     const result = dispatch(library, { ...call, at: clock() });
     if (library.state.seq > published) publish();
+    // 写入被拦下（要问你、或被拒）时库里没有新事件，但首页的“最近归档”变了：也推一条让网页重取
+    else if (call.op === "commit") for (const client of clients) client.push(`data: ${JSON.stringify({ type: "commit_not_written" })}\n\n`);
     return result;
   };
 

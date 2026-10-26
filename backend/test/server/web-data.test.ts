@@ -32,6 +32,32 @@ describe("网页取数", () => {
     }
   });
 
+  test("最近归档：程序先问你的那次算“等你确认”，不算被拒；你答了以后标成已答复", () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      const agent = asAgent(store, "agent:writer", AT);
+      const request = {
+        token: store.issueToken([]),
+        ops: [{ op: "create", parent: null, title: "新课题", purpose: "开一棵新树。", key_points: [], detail: "", root_state: { goal: "目标", progress: "进展", basis: [] } }],
+      };
+      const asked = commit(agent, request);
+      expect(asked.ok).toBe(false);
+      const questionId = asked.ok ? "" : asked.questions[0]?.id ?? "";
+      let entry = snapshot(asUser(store, AT)).archive[0];
+      expect(entry).toMatchObject({ status: "asked", reason: null, question: { ask: "要新开一棵树《新课题》吗？", answered: false } });
+      expect(commit(agent, { ...request, answers: { [questionId]: "是" } }).ok).toBe(true);
+      const [written, answered] = snapshot(asUser(store, AT)).archive;
+      expect(written).toMatchObject({ status: "written", titles: ["新课题"] });
+      expect(answered?.question?.answered).toBe(true);
+      // 被规则拒的仍然是“被拒”
+      commit(agent, { token: store.issueToken([]), ops: [] });
+      entry = snapshot(asUser(store, AT)).archive[0];
+      expect(entry).toMatchObject({ status: "rejected", question: null });
+    } finally {
+      cleanup();
+    }
+  });
+
   test("记录历史：新建、修改、关系，新的在前；原文按记录引用的取", () => {
     const { store, cleanup } = openTempStore();
     try {

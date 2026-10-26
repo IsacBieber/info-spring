@@ -1,4 +1,4 @@
-import { Check, X } from "lucide-react"
+import { Check, CircleHelp, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { PageHeader, Section } from "@/components/Section"
 import { useData, useReviewState } from "@/state/data"
@@ -66,13 +66,26 @@ export function Home() {
             <ul className="divide-y">
               {archive.map((a) => (
                 <li key={a.id} className="flex gap-3 px-4 py-3">
-                  {a.ok ? <Check className="mt-1 size-4 shrink-0 text-muted-foreground" /> : <X className="mt-1 size-4 shrink-0 text-destructive" />}
+                  {a.status === "written" ? (
+                    <Check className="mt-1 size-4 shrink-0 text-muted-foreground" />
+                  ) : a.status === "asked" ? (
+                    <CircleHelp className="mt-1 size-4 shrink-0 text-warning" />
+                  ) : (
+                    <X className="mt-1 size-4 shrink-0 text-destructive" />
+                  )}
                   <div className="min-w-0 flex-1">
-                    <div>{a.ok ? a.titles.join("、") || "写入成功" : "写入被拒"}</div>
-                    {!a.ok && a.reason && (
-                      <div className="text-body text-destructive">
-                        {a.tries > 1 ? `被拒 ${a.tries} 次：` : ""}{a.reason}
-                      </div>
+                    {a.status === "written" && <div>{a.titles.join("、") || "写入成功"}</div>}
+                    {a.status === "asked" && (
+                      <>
+                        <div>{a.question?.answered ? "问过你，你已答复" : "等你确认"}</div>
+                        {a.question && <div className="text-body text-muted-foreground">{a.question.ask}</div>}
+                      </>
+                    )}
+                    {a.status === "rejected" && (
+                      <>
+                        <div>写入被拒</div>
+                        {a.reason && <div className="text-body text-destructive">{a.tries > 1 ? `被拒 ${a.tries} 次：` : ""}{a.reason}</div>}
+                      </>
                     )}
                   </div>
                   <time className="font-mono text-meta text-muted-foreground tabular-nums">{a.at}</time>

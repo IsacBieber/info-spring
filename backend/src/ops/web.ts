@@ -37,6 +37,10 @@ export interface WebNote {
 export interface ArchiveEntry {
   readonly call_id: string;
   readonly ok: boolean;
+  /** 写进去了 / 程序先问你（没被拒，等你点头）/ 被规则拒了。 */
+  readonly status: "written" | "asked" | "rejected";
+  /** 问你的那句话；answered 表示你已经答过（之后重交的那次另有一条记录）。 */
+  readonly question: { readonly ask: string; readonly answered: boolean } | null;
   readonly at: string;
   /** 成功：这次写入新建或改到的记录标题；失败：被拒的原因。 */
   readonly titles: string[];
@@ -96,19 +100,25 @@ function webRecord(record: RecordState, updatedAt: string): WebRecord {
   };
 }
 
-/** 首页“最近归档”：最近几次 commit，成功的列出写到的记录，失败的给原因。 */
+/** 首页“最近归档”：最近几次 commit。写进去的列出写到的记录；先问你的给出问的那句话；被拒的给原因。 */
 function archive(ctx: OpContext): ArchiveEntry[] {
   const { library } = ctx;
   const calls = library.ledger.recentCommits(ARCHIVE_SIZE);
   const touched = library.ledger.recordsWrittenBy(calls.filter((call) => call.ok).map((call) => call.call_id));
-  return calls.map((call) => ({
-    call_id: call.call_id,
-    ok: call.ok,
-    at: call.at,
-    titles: (touched.get(call.call_id) ?? []).map((id) => library.state.records.get(id)?.title ?? id),
-    reason: call.ok ? null : call.code !== null && isErrorCode(call.code) ? ERRORS[call.code].reason : call.code,
-    attempts: call.attempts,
-  }));
+  return calls.map((call) => {
+    const question = call.question_id === null ? null : library.ledger.findQuestion(call.question_id);
+    return {
+      call_id: call.call_id,
+      ok: call.ok,
+      status: call.ok ? "written" : question !== null ? "asked" : "rejected",
+      // 问题文字末尾的“（ops[0]）”是给 Agent 定位用的，网页上不要
+      question: question === null ? null : { ask: question.ask.replace(/（ops\[\d+\]）$/u, ""), answered: question.answered === 1 },
+      at: call.at,
+      titles: (touched.get(call.call_id) ?? []).map((id) => library.state.records.get(id)?.title ?? id),
+      reason: call.ok || question !== null ? null : call.code !== null && isErrorCode(call.code) ? ERRORS[call.code].reason : call.code,
+      attempts: call.attempts,
+    };
+  });
 }
 
 // ---- 一条记录的历史 ------------------------------------------------------------

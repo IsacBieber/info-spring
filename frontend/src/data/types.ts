@@ -29,7 +29,16 @@ export type Note = { id: string; title: string; updated: string; folderId: strin
 
 export type Folder = { id: string; name: string; parent: string | null }
 
-export type ArchiveEntry = { id: string; ok: boolean; titles: string[]; at: string; reason?: string; tries: number }
+// written = 写进去了；asked = 程序先问你（不是被拒，等你点头）；rejected = 被规则拒了
+export type ArchiveEntry = {
+  id: string
+  status: "written" | "asked" | "rejected"
+  titles: string[]
+  at: string
+  question?: { ask: string; answered: boolean }
+  reason?: string
+  tries: number
+}
 
 export type Source = { id: string; kind: string; locator: string; text: string }
 

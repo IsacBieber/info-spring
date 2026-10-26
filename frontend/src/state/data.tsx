@@ -47,7 +47,7 @@ type Snapshot = {
   folders: { id: string; name: string; parent: string | null }[]
   notes: { id: string; title: string; folder_id: string; blocks: unknown[]; rev: number; updated_at: string }[]
   review: { proposals: Proposal[]; timeline: ReviewRun[] }
-  archive: { call_id: string; ok: boolean; at: string; titles: string[]; reason: string | null; attempts: number }[]
+  archive: { call_id: string; status: ArchiveEntry["status"]; at: string; titles: string[]; question: { ask: string; answered: boolean } | null; reason: string | null; attempts: number }[]
 }
 
 const TRUST: Record<WebRecord["trust"], Trust> = { 有依据: "ok", 未核实: "none", 有争议: "disputed" }
@@ -91,7 +91,7 @@ function fromSnapshot(s: Snapshot) {
     runs: s.review.timeline,
     folders: s.folders,
     notes: s.notes.map((n) => ({ id: n.id, title: n.title, folderId: n.folder_id === "" ? null : n.folder_id, blocks: n.blocks, rev: n.rev, updated: shortTime(n.updated_at) })),
-    archive: s.archive.map((a) => ({ id: a.call_id, ok: a.ok, titles: a.titles, at: shortTime(a.at), reason: a.reason ?? undefined, tries: a.attempts })),
+    archive: s.archive.map((a) => ({ id: a.call_id, status: a.status, titles: a.titles, at: shortTime(a.at), question: a.question ?? undefined, reason: a.reason ?? undefined, tries: a.attempts })),
   }
 }
 
