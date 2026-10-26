@@ -115,6 +115,9 @@ describe("网页文件", () => {
       expect((await fetch(`${base}/assets/../../spring.db`)).status).not.toBe(500);
       const snapshotResponse = (await (await fetch(`${base}/api/snapshot`)).json()) as { ok: boolean };
       expect(snapshotResponse.ok).toBe(true);
+      // DNS 重绑定：别的域名指到本机来读，Host 不是本机地址，一律拒绝
+      expect((await fetch(`${base}/api/snapshot`, { headers: { host: "evil.example" } })).status).toBe(403);
+      expect((await fetch(`http://localhost:${service.info.port}/api/health`)).status).toBe(200);
     } finally {
       service.stop();
       cleanup();

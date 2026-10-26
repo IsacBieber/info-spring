@@ -57,7 +57,7 @@ fi
 
 say "冒烟检查 $URL"
 fail=0
-for path in "/" "/api/settings" "/api/clock" "/api/library" "/api/fs/dirs?path=~" "/api/trees"; do
+for path in "/" "/api/settings" "/api/library" "/api/fs/dirs?path=~" "/api/trees"; do
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$URL$path" || echo 000)"
   printf '  %-26s %s\n' "$path" "$code"
   [ "$code" = "200" ] || fail=1

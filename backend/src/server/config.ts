@@ -3,15 +3,13 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 /**
- * 用户级配置文件（设置页写这里）。目前有库位置和时钟偏差。
+ * 用户级配置文件（设置页写这里）：库位置、网页主题。
  * 库位置优先级：SPRING_HOME 环境变量 > 这个文件 > ~/info-spring。
- * 时钟偏差：这台机器没法用 root 校时（NTP 被墙），网页用浏览器的准时间反过来给服务补偿，只影响之后写入的事件。
  */
 export type Theme = "system" | "light" | "dark"
 
 export interface AppConfig {
   readonly home?: string
-  readonly clockOffsetMs?: number
   readonly theme?: Theme
 }
 
@@ -39,7 +37,8 @@ export function writeConfig(next: AppConfig): void {
 
 /** 读设置页保存过的库位置；没有或读不出来就是 null。 */
 export function readSavedHome(): string | null {
-  const home = typeof readConfig().home === "string" ? readConfig().home!.trim() : ""
+  const saved = readConfig().home
+  const home = typeof saved === "string" ? saved.trim() : ""
   return home.length > 0 ? home : null
 }
 
@@ -55,15 +54,4 @@ export function readTheme(): Theme | null {
 
 export function writeTheme(theme: Theme): void {
   writeConfig({ ...readConfig(), theme })
-}
-
-/** 服务时钟相对真实时间的偏差（毫秒）：正数表示系统钟慢了，需要往前拨。 */
-export function readClockOffset(): number {
-  const value = readConfig().clockOffsetMs
-  if (typeof value !== "number" || !Number.isFinite(value)) return 0
-  return Math.abs(value) > 3_600_000 ? 0 : value // 超过一小时的偏差当垃圾，不用
-}
-
-export function writeClockOffset(ms: number): void {
-  writeConfig({ ...readConfig(), clockOffsetMs: Math.round(ms) })
 }

@@ -8,10 +8,10 @@
 
 ## 改完怎么算完（两条都过才算）
 
-1. `bun run typecheck` 和 `bun test`（当前 237 个测试，必须全绿）。
-2. 动过 `backend/src/server/**` 或 `frontend/**` 的话：跑 `bash scripts/deploy.sh`。
+1. `bun run typecheck` 和 `bun test`，必须全绿（含 `backend/test/build` 的打包测试；动过前端先在 `frontend` 里 `npm run build`，打包测试会把网页一起内嵌）。
+2. 动过 `backend/src/server/**` 或 `frontend/**` 的话：在部署用的 Linux 机器上跑 `bash scripts/deploy.sh`（脚本按 Linux 写，Windows 上跑不了；在 Windows 上开发时只做第 1 条，部署留到服务器上）。
 
-`scripts/deploy.sh` 会依次做：前端构建 → 单文件打包 → 停服务 → 换二进制 → 起服务 → **逐个冒烟 `/`、`/api/settings`、`/api/clock`、`/api/library`、`/api/fs/dirs`、`/api/trees` 必须全 200** → 打印新网址。任何一步失败都会停下。
+`scripts/deploy.sh` 会依次做：前端构建 → 单文件打包 → 停服务 → 换二进制 → 起服务 → **逐个冒烟 `/`、`/api/settings`、`/api/library`、`/api/fs/dirs`、`/api/trees` 必须全 200** → 打印新网址。任何一步失败都会停下。
 
 **不要绕过这个脚本手工 `cp` 二进制**——历史上就是手工换包，把缺接口的包换上去、网页设置页 404。
 

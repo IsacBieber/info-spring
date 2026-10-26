@@ -166,7 +166,8 @@ function modeRank(mode: HitMode): number {
 /** 在记录、原文、笔记里搜（记录走索引；原文和笔记数量少，直接比；二元组零命中时退到单字兜底）。 */
 export function searchAll(state: LibraryState, query: string, limit = 20): SearchHit[] {
   const queryGrams = bigrams(query);
-  if (queryGrams.size === 0) return [];
+  // 只有一个字时凑不出二元组，直接走下面的单字兜底
+  if (queryGrams.size === 0 && queryChars(query).length === 0) return [];
   const hits: SearchHit[] = [...similarities(state, query)].map(([id, score]) => ({ kind: "record", id, score, mode: "bigram" }));
   const minimum = Math.max(1, Math.ceil(queryGrams.size / 2));
   for (const source of state.sources.values()) {
@@ -180,6 +181,8 @@ export function searchAll(state: LibraryState, query: string, limit = 20): Searc
   }
   const strong = hits.some((hit) => hit.mode === "bigram" && hit.kind === "record");
   if (!strong) {
+    // 原文、笔记已经按二元组命中的，不再按单字重复给一遍
+    const already = new Set(hits.map((hit) => `${hit.kind}:${hit.id}`));
     const chars = queryChars(query);
     const charSet = new Set(chars);
     const charMinimum = Math.max(1, Math.ceil(chars.length / 2));
@@ -189,12 +192,12 @@ export function searchAll(state: LibraryState, query: string, limit = 20): Searc
     for (const [id, score] of weak) hits.push({ kind: "record", id, score, mode: "weak" });
     for (const source of state.sources.values()) {
       const shared = charOverlap(charSet, source.text);
-      if (shared >= charMinimum) hits.push({ kind: "source", id: source.id, score: shared * WEAK_FACTOR, mode: "weak" });
+      if (shared >= charMinimum && !already.has(`source:${source.id}`)) hits.push({ kind: "source", id: source.id, score: shared * WEAK_FACTOR, mode: "weak" });
     }
     for (const note of state.notes.values()) {
       if (note.trashed) continue;
       const shared = charOverlap(charSet, `${note.title}\n${blocksToPlainText(note.blocks)}`);
-      if (shared >= charMinimum) hits.push({ kind: "note", id: note.id, score: shared * WEAK_FACTOR, mode: "weak" });
+      if (shared >= charMinimum && !already.has(`note:${note.id}`)) hits.push({ kind: "note", id: note.id, score: shared * WEAK_FACTOR, mode: "weak" });
     }
   }
   return hits

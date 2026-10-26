@@ -72,10 +72,13 @@ export function LibraryPane() {
         </Tabs>
         <CollapseButton />
       </div>
-      <label className="flex cursor-pointer items-center gap-1.5 border-b px-4 py-2 text-meta text-muted-foreground">
-        <Checkbox checked={showOld} onCheckedChange={(v) => setShowOld(!!v)} id="show-old" />
-        显示旧记录 {oldCount}
-      </label>
+      {/* 被新记录取代的旧记录默认不显示；一条都没有时连开关也不显示 */}
+      {oldCount > 0 && (
+        <label className="flex cursor-pointer items-center gap-1.5 border-b px-4 py-2 text-meta text-muted-foreground" title="记录被新记录取代后，默认不在目录里显示">
+          <Checkbox checked={showOld} onCheckedChange={(v) => setShowOld(!!v)} id="show-old" />
+          显示被取代的记录（{oldCount} 条）
+        </label>
+      )}
       {focus && (
         <div className="border-b bg-muted px-4 py-2 text-meta text-muted-foreground">
           <button className="text-primary underline-offset-4 hover:underline" onClick={() => setFocus(null)}>全部</button>

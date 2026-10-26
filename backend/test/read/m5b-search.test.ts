@@ -138,4 +138,26 @@ describe("M5b 检索命中强度", () => {
       cleanup();
     }
   });
+
+  test("只搜一个字也走单字兜底，不直接返回空", () => {
+    const { store, cleanup } = setup();
+    try {
+      const result = search(asAgent(store, "agent:test", AT), { query: "矩" });
+      expect(result.hits.some((hit) => hit.id === "b")).toBe(true);
+      expect(result.weak).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("原文按二元组命中后，兜底不再把同一份原文重复给一遍", () => {
+    const { store, cleanup } = setup();
+    try {
+      store.appendEvents([{ type: "source_captured", actor: "agent:test", at: AT, payload: { source_id: "s9", kind: "会话", locator: "会话九", text: "这里只谈规矩和校准。", previous_source_id: null } }]);
+      const hits = search(asAgent(store, "agent:test", AT), { query: "单例规矩" }).hits.filter((hit) => hit.kind === "source");
+      expect(hits.map((hit) => hit.id)).toEqual([...new Set(hits.map((hit) => hit.id))]);
+    } finally {
+      cleanup();
+    }
+  });
 });

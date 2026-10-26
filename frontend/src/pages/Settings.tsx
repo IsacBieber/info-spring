@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { DirPicker } from "@/components/DirPicker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { getJson, postJson, reasonOf } from "@/lib/api"
+import { getJson, op, postJson, reasonOf } from "@/lib/api"
 import { useSettings } from "@/state/settings"
 import { PageHeader, Section } from "@/components/Section"
 import { ThemeSwitch } from "@/components/ThemeSwitch"
@@ -15,8 +15,8 @@ export function Settings() {
   const [draft, setDraft] = useState(libraryPath)
   const [picker, setPicker] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [clock, setClock] = useState<{ live: number; compensated: number } | null>(null)
-  const [syncing, setSyncing] = useState(false)
+  const [backingUp, setBackingUp] = useState(false)
+  const [lastBackup, setLastBackup] = useState<string | null>(null)
   const changed = draft.trim() !== current && draft.trim() !== ""
 
   useEffect(() => {
@@ -27,11 +27,6 @@ export function Settings() {
       })
       .catch(() => {
         // 服务没起时静默：位置留空，用户仍可用浏览按钮
-      })
-    getJson<{ system: string; offsetMs: number }>("/api/clock")
-      .then((c) => setClock({ live: Date.now() - Date.parse(c.system), compensated: c.offsetMs }))
-      .catch(() => {
-        // 老版本服务没有这个接口：不显示，也不打扰
       })
   }, [])
 
@@ -51,16 +46,16 @@ export function Settings() {
     toast.success("已保存。重启服务（spring web）后生效")
   }
 
-  const syncClock = async () => {
-    setSyncing(true)
-    const result = await postJson<{ offsetMs: number }>("/api/clock/sync", { nowMs: Date.now() })
-    setSyncing(false)
+  const backup = async () => {
+    setBackingUp(true)
+    const result = await op<{ path: string }>("backup")
+    setBackingUp(false)
     if (!result.ok) {
       toast.error(reasonOf(result))
       return
     }
-    setClock((c) => ({ live: c?.live ?? 0, compensated: result.result.offsetMs }))
-    toast.success("已校准：之后写入库的时间按浏览器时间记录（机器时钟本身没改）")
+    setLastBackup(result.result.path)
+    toast.success("已备份")
   }
 
   return (
@@ -92,15 +87,8 @@ export function Settings() {
               </Button>
             </div>
           </div>
-          <Row label="备份" hint="上次 10-26 03:00 · 把整个库复制一份，可用来恢复">
-            <Button variant="outline" size="sm" onClick={() => toast.success("已开始备份")}>立即备份</Button>
-          </Row>
-        </Section>
-        <Section title="时间" bodyClassName="divide-y">
-          <Row label="系统时钟" hint={clockHint(clock)}>
-            <Button variant="outline" size="sm" onClick={() => void syncClock()} disabled={syncing}>
-              {syncing ? "校准中…" : "用本机时间校准"}
-            </Button>
+          <Row label="备份" hint={lastBackup ? `已备份到 ${lastBackup}` : "把整个库复制一份，放在库旁边的 backups 文件夹里，可用来恢复"}>
+            <Button variant="outline" size="sm" disabled={backingUp} onClick={() => void backup()}>{backingUp ? "备份中…" : "立即备份"}</Button>
           </Row>
         </Section>
         <Section title="外观" bodyClassName="divide-y">
@@ -112,20 +100,6 @@ export function Settings() {
       <DirPicker open={picker} initialPath={draft.trim() === "" ? undefined : draft.trim()} onOpenChange={setPicker} onPick={setDraft} />
     </div>
   )
-}
-
-/** 把偏差说成人话：live = 浏览器时间 - 机器时间，正数表示机器慢了。 */
-function clockHint(clock: { live: number; compensated: number } | null): string {
-  if (clock === null) return "读一下这台机器的时钟和浏览器的差别"
-  const describe = (ms: number): string => {
-    const seconds = Math.round(Math.abs(ms) / 1000)
-    return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`
-  }
-  const parts: string[] = []
-  if (Math.abs(clock.live) < 2000) parts.push("这台机器的时钟和浏览器一致")
-  else parts.push(`这台机器的时钟${clock.live < 0 ? "快" : "慢"}了 ${describe(clock.live)}`)
-  if (Math.abs(clock.compensated) >= 2000) parts.push(`已补偿：之后写入的事件按浏览器的正确时间记录`)
-  return parts.join("；")
 }
 
 function Row({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {

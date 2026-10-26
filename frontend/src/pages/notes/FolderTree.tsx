@@ -47,21 +47,23 @@ export type TreeActions = {
   onMoveNote: (id: string, folderId: string | null) => void
   onTrashNote: (id: string) => void
   onDrop: (item: Dragged, folderId: string | null) => void
+  isOpen: (folderId: string) => boolean
+  setOpen: (folderId: string, open: boolean) => void
 }
 
 const rowAction = "grid size-6 shrink-0 place-items-center rounded text-muted-foreground opacity-0 hover:bg-card hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
 
 // 多级文件夹树：点文件夹选中它（新建放到这里）；每行右边的“⋯”里有移动、改名、删除；可以拖拽
 export function FolderTree({ parent, depth, a }: { parent: string | null; depth: number; a: TreeActions }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({})
   const [dropOn, setDropOn] = useState<string | null>(null)
+  const [menuFor, setMenuFor] = useState<string | null>(null)
   const sub = a.folders.filter((f) => f.parent === parent)
   const here = a.notes.filter((n) => n.folderId === parent)
 
   return (
     <div>
       {sub.map((f) => {
-        const isOpen = open[f.id] ?? true
+        const isOpen = a.isOpen(f.id)
         const selected = a.selectedFolder === f.id
         return (
           <div key={f.id}>
@@ -81,10 +83,14 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
                 const item = readDrag(e)
                 if (item) {
                   a.onDrop(item, f.id)
-                  setOpen((o) => ({ ...o, [f.id]: true }))
+                  a.setOpen(f.id, true)
                 }
               }}
               onClick={() => a.onSelectFolder(f.id)}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                setMenuFor(f.id)
+              }}
               className={cn(
                 "group flex cursor-default items-center gap-1 rounded-md pr-1",
                 selected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
@@ -96,7 +102,7 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
                 className="grid size-5 shrink-0 place-items-center text-muted-foreground"
                 onClick={(e) => {
                   e.stopPropagation()
-                  setOpen((o) => ({ ...o, [f.id]: !isOpen }))
+                  a.setOpen(f.id, !isOpen)
                 }}
                 aria-label={isOpen ? "收起" : "展开"}
               >
@@ -108,9 +114,9 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
               ) : (
                 <span className="min-w-0 flex-1 truncate py-[5px] text-list" onDoubleClick={() => a.setRenaming(f.id)}>{f.name}</span>
               )}
-              <RowMenu label={`“${f.name}”的操作`}>
-                <DropdownMenuItem onClick={() => { a.onNewNote(f.id); setOpen((o) => ({ ...o, [f.id]: true })) }}><FilePlus />在这里新建笔记</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => { a.onNewFolder(f.id); setOpen((o) => ({ ...o, [f.id]: true })) }}><FolderPlus />新建子文件夹</DropdownMenuItem>
+              <RowMenu label={`“${f.name}”的操作`} open={menuFor === f.id} setOpen={(o) => setMenuFor(o ? f.id : null)}>
+                <DropdownMenuItem onClick={() => a.onNewNote(f.id)}><FilePlus />在这里新建笔记</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => a.onNewFolder(f.id)}><FolderPlus />新建子文件夹</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => a.setRenaming(f.id)}><Pencil />重命名</DropdownMenuItem>
                 <MoveToMenu folders={a.folders} exclude={folderAndDescendants(a.folders, f.id)} current={f.parent} onPick={(to) => a.onMoveFolder(f.id, to)} />
                 <DropdownMenuSeparator />
@@ -129,8 +135,13 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
 }
 
 export function NoteRow({ note, a, indent = 8 }: { note: Note; a: TreeActions; indent?: number }) {
+  const [menu, setMenu] = useState(false)
   return (
     <div
+      onContextMenu={(e) => {
+        e.preventDefault()
+        setMenu(true)
+      }}
       draggable
       onDragStart={(e) => dragStart(e, { kind: "note", id: note.id })}
       className={cn("group flex items-center gap-1 rounded-md pr-1", note.id === a.currentNote ? "bg-accent" : "hover:bg-muted")}
@@ -140,7 +151,7 @@ export function NoteRow({ note, a, indent = 8 }: { note: Note; a: TreeActions; i
         <span className="truncate">{note.title || "无标题笔记"}</span>
         <time className="shrink-0 font-mono text-badge text-muted-foreground group-hover:hidden">{note.updated}</time>
       </button>
-      <RowMenu label={`“${note.title || "无标题笔记"}”的操作`}>
+      <RowMenu label={`“${note.title || "无标题笔记"}”的操作`} open={menu} setOpen={setMenu}>
         <MoveToMenu folders={a.folders} exclude={new Set()} current={note.folderId} onPick={(to) => a.onMoveNote(note.id, to)} />
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-destructive" onClick={() => a.onTrashNote(note.id)}><Trash2 />移到回收站</DropdownMenuItem>
@@ -149,9 +160,10 @@ export function NoteRow({ note, a, indent = 8 }: { note: Note; a: TreeActions; i
   )
 }
 
-function RowMenu({ label, children }: { label: string; children: ReactNode }) {
+// 行菜单：点“⋯”或在这一行上右键都打开
+function RowMenu({ label, open, setOpen, children }: { label: string; open: boolean; setOpen: (open: boolean) => void; children: ReactNode }) {
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <button className={rowAction} aria-label={label} title="更多操作" onClick={(e) => e.stopPropagation()}>
           <MoreHorizontal className="size-3.5" />

@@ -92,7 +92,5 @@ export function useNotes() {
   return {
     notes, folders, note, target, selectFolder: setNoteFolder,
     open, create, createFolder, renameFolder, moveFolder, deleteFolder, moveNote, trashNote,
-    moveTo: (folderId: string | null) => note && moveNote(note.id, folderId),
-    remove: () => note && trashNote(note.id),
   }
 }
