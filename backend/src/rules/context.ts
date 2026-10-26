@@ -29,8 +29,6 @@ export interface CheckOptions {
   readonly actor: string;
   /** 问人的回答：问题编号 → 你的原话（D7）。 */
   readonly answers: Readonly<Record<string, string>>;
-  /** 这批操作的指纹（D7 核对回答对的是不是这一批）。 */
-  readonly fingerprint: string;
   /** B12：这个会话里有进行中的复核。 */
   readonly reviewSession?: string | null;
 }

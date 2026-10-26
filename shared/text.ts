@@ -396,6 +396,8 @@ const NUMBER_FRACTION_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*\s*\/\s*\d+(?:[.,]\d+)*
 const NUMBER_POWER_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*\s*\^\s*[-+−]?\d+(?:[.,]\d+)*/;
 const NUMBER_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*(?:%|‰)?/;
 const CHINESE_NUMERAL_PATTERN = /^[零一二三四五六七八九十百千万亿两]+/u;
+/** 以字母开头的英文术语、代码标识符（同 TERM_PATTERN）：里面的数字是名字的一部分，不算数字。 */
+const TERM_AT_START_PATTERN = /^[A-Za-z_][A-Za-z0-9_.\-/]*/;
 
 /**
  * 含中文数字、但不表示数量的固定词（规则总表 2.6）。这些词里的数字字不算数字，
@@ -523,12 +525,20 @@ function readUnitAfter(text: string, from: number): string | null {
   return word?.[0] ?? null;
 }
 
-/** 抽取数字（阿拉伯数字、分数、幂、中文数字），每个数字连同它后面的单位成为一项（规则总表 2.6）。 */
+/**
+ * 抽取数字（阿拉伯数字、分数、幂、中文数字），每个数字连同它后面的单位成为一项（规则总表 2.6）。
+ * 英文术语、代码标识符整个跳过：HY2、v2rayNG、IPv6 里的数字是名字，不是数量。
+ */
 export function extractNumbers(text: string): NumberToken[] {
   const tokens: NumberToken[] = [];
   let index = 0;
   while (index < text.length) {
     const rest = text.slice(index);
+    const term = TERM_AT_START_PATTERN.exec(rest);
+    if (term !== null) {
+      index += term[0].length;
+      continue;
+    }
     let match = NUMBER_FRACTION_PATTERN.exec(rest);
     if (match === null) match = NUMBER_POWER_PATTERN.exec(rest);
     if (match === null) match = NUMBER_PATTERN.exec(rest);

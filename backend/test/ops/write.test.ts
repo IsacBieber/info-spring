@@ -194,4 +194,64 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
       cleanup();
     }
   });
+
+  test("D7 同一个问题：重问沿用原编号；只改别处时回答仍有效；用过的回答不能再用", () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      store.appendEvents(baseScenario());
+      const token = store.issueToken(
+        ["r1", "r2", "r3"].map((id) => ({ record_id: id, semantic_version: 1 })),
+        AT,
+      );
+      const rootOp = (detail: string, dupNotes: ReadonlyArray<{ record: string; note: string }> = []): Record<string, unknown> => ({
+        op: "create",
+        parent: null,
+        title: "新树根",
+        purpose: "这是新树的目的",
+        key_points: [{ text: "苹果可以吃", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
+        detail,
+        root_state: { goal: "目标", progress: "进展", basis: [] },
+        ...(dupNotes.length > 0 ? { dup_notes: dupNotes } : {}),
+      });
+      const send = (op: Record<string, unknown>, answers: Record<string, string> = {}) =>
+        commit(ctxOf(store, { entry: "cli", actor: "agent:test", at: AT }), {
+          token,
+          sources: [{ as: "$s1", kind: "会话", locator: "测试", text: SOURCE_TEXT }],
+          ops: [op],
+          answers,
+        });
+
+      const first = send(rootOp("第一稿。"));
+      expect(first.ok).toBe(false);
+      if (first.ok) return;
+      const question = first.questions.find((item) => item.code === "ASK_TREE_CHANGE");
+      expect(question).toBeDefined();
+      if (question === undefined) return;
+
+      // 改了详细内容再交：问的还是同一句话，编号不变
+      const second = send(rootOp("第二稿。"));
+      expect(second.ok).toBe(false);
+      if (second.ok) return;
+      expect(second.questions.find((item) => item.code === "ASK_TREE_CHANGE")?.id).toBe(question.id);
+
+      // 再改一处、带上回答：回答仍有效（补上可能重复的说明后写入成功）
+      const answers = { [question.id]: "对，开新树" };
+      let answered = send(rootOp("第三稿。"), answers);
+      if (!answered.ok) {
+        expect(answered.errors.map((item) => item.code)).not.toContain("QUESTION_MISMATCH");
+        const similar = answered.errors.flatMap((item) => (item.code === "SIMILAR_EXISTS" ? ((item.records as string[] | undefined) ?? []) : []));
+        answered = send(rootOp("第三稿。", similar.map((record) => ({ record, note: "不同的一棵树" }))), answers);
+      }
+      expect(answered.ok).toBe(true);
+
+      // 同一句话再问一次是新问题：旧回答已经用过，不算数
+      const again = send(rootOp("另一棵同名的树。", [{ record: "r1", note: "不同的一棵树" }]), answers);
+      expect(again.ok).toBe(false);
+      if (again.ok) return;
+      expect(again.errors.map((item) => item.code)).toContain("QUESTION_MISMATCH");
+      expect(again.questions.find((item) => item.code === "ASK_TREE_CHANGE")?.id).not.toBe(question.id);
+    } finally {
+      cleanup();
+    }
+  });
 });

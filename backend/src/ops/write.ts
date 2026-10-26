@@ -55,19 +55,22 @@ export function commit(ctx: OpContext, raw: unknown): CommitResult {
     tokenReads: new Map(tokenReads.map((read) => [read.record_id, read.semantic_version])),
     actor: ctx.actor,
     answers: request.answers,
-    fingerprint: opsFingerprint,
     reviewSession: ctx.reviewSession ?? null,
   });
   const result = runRules(checks);
 
   if (result.questions.length > 0) {
-    // 问人：问题落库，响应不缓存（等你回答后重交）
-    const questions: Question[] = result.questions.map((draft) => ({ id: library.nextQuestionId(), code: draft.code, ask: draft.ask }));
-    library.atomically(() => {
-      questions.forEach((question, index) =>
-        library.ledger.createQuestion({ id: question.id, code: question.code, ask: question.ask, fingerprint: opsFingerprint, at: `ops[${result.questions[index]?.opIndex ?? 0}]`, createdSeq: library.state.seq }),
-      );
-      recordCall(false, questions[0]?.code ?? null, questions[0]?.id ?? null, opsFingerprint);
+    // 问人：问题落库，响应不缓存（等你回答后重交）。同一个问题还没回答的，沿用原来的编号
+    const questions = library.atomically((): Question[] => {
+      const asked = result.questions.map((draft) => {
+        const open = library.ledger.findOpenQuestion(draft.code, draft.ask);
+        if (open !== null) return { id: open, code: draft.code, ask: draft.ask };
+        const id = library.nextQuestionId();
+        library.ledger.createQuestion({ id, code: draft.code, ask: draft.ask, fingerprint: opsFingerprint, at: `ops[${draft.opIndex}]`, createdSeq: library.state.seq });
+        return { id, code: draft.code, ask: draft.ask };
+      });
+      recordCall(false, asked[0]?.code ?? null, asked[0]?.id ?? null, opsFingerprint);
+      return asked;
     });
     return { ok: false, errors: result.errors, questions };
   }

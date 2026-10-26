@@ -209,6 +209,21 @@ describe("T-30 反向构造（M4 覆盖的错误码）", () => {
     }
   });
 
+  test("C6：名字里的数字不核对（HY2、Hysteria2 不要求出现在引文里）", () => {
+    const { store, cleanup } = setup();
+    try {
+      const request = createRequest(tokenFor(store, ["r1"]));
+      (request["ops"] as Array<Record<string, unknown>>)[0] = {
+        ...firstOp(request),
+        key_points: [{ text: "HY2（Hysteria2 代理协议）上的苹果可以吃", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
+      };
+      const result = run(store, request);
+      if (!result.ok) expect(result.errors.map((item) => item.code)).not.toContain("NUMBER_NOT_IN_QUOTE");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("NUMBER_NOT_IN_QUOTE：结论里的数字不在引文里", () => {
     const { store, cleanup } = setup();
     try {
@@ -332,7 +347,6 @@ describe("T-34 读集", () => {
       const checks = new CheckContext(store.state, store.ledger, resolved, {
         tokenReads: new Map([["r1", store.semanticVersion("r1") ?? 0]]),
         actor: "agent:test",
-        fingerprint: "fp",
         answers: {},
       });
       const result = runRules(checks);

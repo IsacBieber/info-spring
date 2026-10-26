@@ -244,6 +244,12 @@ export class Ledger {
     return this.db.query("SELECT code, ask, at, fingerprint, answered FROM questions WHERE question_id = ?").get(questionId) as QuestionRow | null;
   }
 
+  /** 还没回答过的同一个问题（问法和文字都相同）的编号；没有就是 null。 */
+  findOpenQuestion(code: string, ask: string): string | null {
+    const row = this.db.query("SELECT question_id FROM questions WHERE code = ? AND ask = ? AND answered = 0 ORDER BY rowid DESC LIMIT 1").get(code, ask) as { question_id: string } | null;
+    return row?.question_id ?? null;
+  }
+
   markQuestionAnswered(questionId: string): void {
     this.db.query("UPDATE questions SET answered = 1 WHERE question_id = ?").run(questionId);
   }

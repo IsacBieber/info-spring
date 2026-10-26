@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS questions (
   question_id TEXT PRIMARY KEY,
   code        TEXT NOT NULL,
   ask         TEXT NOT NULL,
-  fingerprint TEXT NOT NULL,           -- D7：问的是哪一批操作
+  fingerprint TEXT NOT NULL,           -- 第一次问出它的那批操作（只作记录；D7 按问题本身核对）
   at          TEXT NOT NULL,           -- 哪个 op 触发的
   created_seq INTEGER NOT NULL,
   answered    INTEGER NOT NULL DEFAULT 0

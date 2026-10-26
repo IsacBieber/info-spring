@@ -180,8 +180,8 @@ export const ERRORS = {
   },
   QUESTION_MISMATCH: {
     kind: "拒绝",
-    reason: "回答对不上这次的操作",
-    next: "操作改过了，问题也变了：按新返回的问题重新问用户",
+    reason: "回答对不上这次要问的问题",
+    next: "问题的文字变了，或这个回答已经用过：按新返回的问题重新问用户",
   },
   AUDIT_INCOMPLETE: {
     kind: "拒绝",

@@ -86,7 +86,7 @@ export function submitProposals(input: {
   } catch (caught) {
     return fail([errorDetail("FORMAT_INVALID", "proposals", { detail: caught instanceof Error ? caught.message : "展开失败" })]);
   }
-  const checks = runRules(new CheckContext(state, library.ledger, resolved, { tokenReads: input.tokenReads, actor: input.actor, answers: {}, fingerprint: "review" }));
+  const checks = runRules(new CheckContext(state, library.ledger, resolved, { tokenReads: input.tokenReads, actor: input.actor, answers: {} }));
   const rename = (item: ErrorDetail, suffix: string): ErrorDetail => ({ ...item, at: item.at.replace(/^ops\[(\d+)\]/u, `proposals[$1]${suffix}`) });
   if (checks.errors.length > 0) return fail(checks.errors.map((item) => rename(item, ".op")));
   const warnings = checks.warnings.map((item) => rename(item, ""));
@@ -275,7 +275,6 @@ export function recheck(library: Library, ops: readonly PlannedOp[], actor: stri
     tokenReads: currentReads(library.state, ops),
     actor,
     answers: {},
-    fingerprint: "accept",
   });
   return { ...runRules(ctx), readKeys: ctx.readKeys() };
 }
@@ -290,7 +289,6 @@ export function involvesUser(library: Library, event: InnerEvent, submitter: str
     tokenReads: currentReads(library.state, [op]),
     actor,
     answers: {},
-    fingerprint: "group",
   });
   return RULES.filter((rule) => rule.group === "D").some((rule) => rule.check(ctx).some((finding) => finding.kind === "question"));
 }

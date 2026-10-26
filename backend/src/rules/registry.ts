@@ -45,18 +45,21 @@ export function errorDetail(code: string, at: string, extras: Record<string, unk
 
 export const RULES: readonly Rule[] = [...B_RULES, ...C_RULES, ...D_RULES];
 
-/** D7：回答必须对得上这次的操作（问题编号存在、指纹相同）；对上的，原话放回触发它的操作。 */
-function matchAnswers(ctx: CheckContext): { errors: ErrorDetail[]; answersByOp: Map<number, string> } {
+/**
+ * D7：回答必须对得上这次要问的问题——编号存在、还没用过，且这次提交照样会问出同一个问题（问法和文字都相同）。
+ * 用户同意的是他看到的那句话，所以只要那句话没变，改动别的操作不影响回答；对上的，原话放回触发它的操作。
+ */
+function matchAnswers(ctx: CheckContext, asked: readonly QuestionDraft[]): { errors: ErrorDetail[]; answersByOp: Map<number, string> } {
   const errors: ErrorDetail[] = [];
   const answersByOp = new Map<number, string>();
   for (const [questionId, answer] of Object.entries(ctx.options.answers)) {
     const question = ctx.ledger.findQuestion(questionId);
-    if (question === null || question.fingerprint !== ctx.options.fingerprint) {
+    const same = question === null || question.answered !== 0 ? undefined : asked.find((draft) => draft.code === question.code && draft.ask === question.ask);
+    if (same === undefined) {
       errors.push(errorDetail("QUESTION_MISMATCH", "answers", { question: questionId }));
       continue;
     }
-    const match = /^ops\[(\d+)\]/u.exec(question.at);
-    if (match !== null) answersByOp.set(Number(match[1]), answer);
+    answersByOp.set(same.opIndex, answer);
   }
   return { errors, answersByOp };
 }
@@ -77,7 +80,7 @@ export function runRules(ctx: CheckContext, rules: readonly Rule[] = RULES): Che
     if (errors.length > 0) return { errors, questions: [], warnings: [], skipped, answersByOp: new Map() };
   }
   for (const rule of rules.filter((candidate) => candidate.group !== "B")) collect(rule.check(ctx));
-  const answers = matchAnswers(ctx);
+  const answers = matchAnswers(ctx, questions);
   errors.push(...answers.errors);
   return {
     errors,

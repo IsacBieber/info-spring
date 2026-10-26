@@ -50,6 +50,16 @@ describe("T-05 机械抽取（规则总表 2.6）", () => {
     expect(tokens("12.5%")).toEqual([["12.5%", null]]);
   });
 
+  test("英文术语、代码标识符里的数字是名字的一部分，不算数字", () => {
+    expect(tokens("HY2（Hysteria2 代理协议）、v2rayNG、IPv6、q10")).toEqual([]);
+    expect(tokens("x86_64 上跑了 3 次")).toEqual([["3", "次"]]);
+    // 数字在前、字母在后仍是数字带单位
+    expect(tokens("300Mbps，8443 端口")).toEqual([
+      ["300", "Mbps"],
+      ["8443", "端"],
+    ]);
+  });
+
   test("英文术语与代码标识符，区分大小写", () => {
     expect(extractTerms("用 Foo.bar、baz_1 和 A1 试")).toEqual(["Foo.bar", "baz_1", "A1"]);
     expect(extractTerms("API 和 api 是两个词")).toEqual(["API", "api"]);
