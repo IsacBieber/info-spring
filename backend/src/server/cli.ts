@@ -9,7 +9,7 @@
  *   spring setup                 建库
  *   spring check | snapshot      自检 / 立刻存一个快照
  *   spring backup [路径] | export [路径]
- *   spring <操作> '<JSON>'       与 MCP 工具一一对应，输出 JSON
+ *   spring <操作> '<JSON>'       与 MCP 工具一一对应，输出 JSON（子命令加 --json 也输出原始 JSON）
  *
  * 打包：bun scripts/build.ts（先在 frontend 里 npm run build，网页会一起内嵌进去）
  */
@@ -31,7 +31,15 @@ function emit(value: unknown): void {
   console.log(JSON.stringify(value));
 }
 
+/** 子命令的人话输出：给人看的默认一行；`--json` 或出错时仍打印原始 JSON。 */
+function say(ok: boolean, human: string, value: unknown, json: boolean): number {
+  if (!ok || json) emit(value);
+  else console.log(human);
+  return ok ? 0 : 1;
+}
+
 export async function main(argv: readonly string[]): Promise<number> {
+  const json = argv.includes("--json");
   const command = argv[0] ?? "";
   const home = libraryHome();
   mkdirSync(home, { recursive: true });
@@ -56,26 +64,25 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     case "web": {
       const info = await ensureService(home);
-      emit({ ok: true, url: `http://127.0.0.1:${info.port}/` });
-      return 0;
+      const url = `http://127.0.0.1:${info.port}/`;
+      return say(true, `网页已就绪：${url}`, { ok: true, url }, json);
     }
     case "guide": {
       const scene = (argv[1] ?? "开始") as Scene;
-      emit({ ok: true, scene, text: SCENE_TEXT[scene] ?? "" });
-      return 0;
+      const text = SCENE_TEXT[scene] ?? "";
+      return say(true, text, { ok: true, scene, text }, json);
     }
     case "setup": {
       const library = Library.open(join(home, "spring.db"));
-      emit({ ok: true, home, events: library.eventCount() });
+      const events = library.eventCount();
       library.close();
-      return 0;
+      return say(true, `库已就绪：${home}（已有 ${events} 条事件）`, { ok: true, home, events }, json);
     }
     case "backup":
     case "export": {
       const path = argv[1] ?? join(home, command === "backup" ? "backup.db" : "export.json");
       const result = await callService(home, "cli", { op: command, input: { path } });
-      emit(result);
-      return result.ok ? 0 : 1;
+      return say(result.ok, `${command === "backup" ? "已备份到" : "已导出到"}：${path}`, result, json);
     }
     case "": {
       emit({ ok: false, errors: [{ code: "FORMAT_INVALID", at: "argv", reason: "缺少操作名", next: "spring guide 开始" }] });
