@@ -66,8 +66,8 @@ export function snapshot(ctx: OpContext): WebSnapshot {
   const records = [...state.records.values()];
   const noteTimes = library.ledger.lastTimesOf("note_id", ["note_created", "note_saved", "note_moved", "note_trashed", "note_restored"]);
   const times = library.ledger.timesOf(records.map((record) => record.lastSeq));
-  const proposals = queue(ctx);
   const loaded = loadQueue(state);
+  const proposals = queue(ctx, loaded);
   return {
     seq: state.seq,
     records: records.map((record) => webRecord(record, times.get(record.lastSeq) ?? "")),
@@ -77,7 +77,7 @@ export function snapshot(ctx: OpContext): WebSnapshot {
       .filter((note) => !note.trashed)
       .map((note) => ({ id: note.id, title: note.title, folder_id: note.folder, blocks: note.blocks, rev: note.rev, updated_at: noteTimes.get(note.id) ?? "" }))
       .sort((left, right) => (left.updated_at < right.updated_at ? 1 : left.updated_at > right.updated_at ? -1 : 0)),
-    review: { proposals: proposals.map((view) => ({ ...view, decided: decisionOf(loaded, view.proposal_id) })), timeline: timeline(ctx) },
+    review: { proposals: proposals.map((view) => ({ ...view, decided: decisionOf(loaded, view.proposal_id) })), timeline: timeline(ctx, loaded, proposals) },
     archive: archive(ctx),
   };
 }

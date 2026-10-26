@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS events (
   payload TEXT NOT NULL                 -- JSON
 );
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+-- 首页最近归档只查最近几次调用，不能随历史事件总数增长而全表扫描。
+CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id IS NOT NULL;
 -- 编号永不复用（含作废事件里的编号）：按历史编号查，避免每次创建都解析该类事件的全部 JSON。
 CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(json_extract(payload, '$.record_id')) WHERE type = 'record_created';
 CREATE INDEX IF NOT EXISTS idx_events_relation_id ON events(json_extract(payload, '$.relation_id')) WHERE type = 'relation_added';

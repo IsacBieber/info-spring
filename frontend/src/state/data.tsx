@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
+import { coalesceRefresh } from "../../../shared/refresh"
 import type { ArchiveEntry, Folder, Note, Proposal, RecordItem, Relation, ReviewRun, Trust } from "@/data/types"
 import { isOpenStatus } from "@/data/types"
 import { getJson } from "@/lib/api"
@@ -103,19 +104,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(EMPTY)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const seq = useRef(0)
-
-  const refresh = useCallback(async () => {
+  const refresh = useMemo(() => coalesceRefresh(async () => {
     try {
       const snapshot = await getJson<Snapshot>("/api/snapshot")
-      seq.current = snapshot.seq
       setState(fromSnapshot(snapshot))
       setLoaded(true)
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : "读取失败")
     }
-  }, [])
+  }), [])
 
   // 第一次取数；之后服务每写入一批事件推一条，攒 150 毫秒再重取一次
   useEffect(() => {

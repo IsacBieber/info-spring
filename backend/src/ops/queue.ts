@@ -44,14 +44,14 @@ export interface ProposalView {
 }
 
 /** G2：先看是否涉及你的决定，命中即归第一组；否则按事件类型归组（需求 3.7 的去向表）。 */
-function groupOf(ctx: OpContext, proposal: Proposal, open: boolean): ReviewGroup {
+function groupOf(ctx: OpContext, proposal: Proposal, open: boolean, fidelity: ReturnType<typeof fidelityOf>): ReviewGroup {
   const first = proposal.events[0];
   if (first === undefined) return "含义变动";
   if (first.type === "decision_marked" || first.type === "decision_unmarked") return "涉及你的决定";
   if (open && involvesUser(ctx.library, first, proposal.submitter, ctx.at)) return "涉及你的决定";
   switch (first.type) {
     case "content_revised":
-      return fidelityOf(proposal.before, proposal.after, proposal.sentenceMap)?.kind ?? "含义变动";
+      return fidelity?.kind ?? "含义变动";
     case "record_moved":
       return "位置变动";
     case "relation_added":
@@ -73,7 +73,7 @@ function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView 
     target: proposal.target,
     target_title: ctx.library.state.records.get(proposal.target)?.title ?? "",
     kind: first?.type ?? "",
-    group: groupOf(ctx, proposal, isOpen(status)),
+    group: groupOf(ctx, proposal, isOpen(status), fidelity),
     status,
     dependencies: dependenciesOf(queue, proposal),
     seq: proposal.seq,
@@ -95,25 +95,28 @@ function ordered(views: readonly ProposalView[]): ProposalView[] {
   const dependents = new Map<string, string[]>();
   for (const view of views) for (const dep of view.dependencies) if (byId.has(dep)) dependents.set(dep, [...(dependents.get(dep) ?? []), view.proposal_id]);
   const ready = views.filter((view) => indegree.get(view.proposal_id) === 0);
+  // 倒序存放，最优先的从末尾取；只有新依赖就绪时才重排。
+  const sortReady = (): void => { ready.sort((left, right) => GROUP_PRIORITY[right.group] - GROUP_PRIORITY[left.group] || right.seq - left.seq); };
+  sortReady();
   const result: ProposalView[] = [];
   while (ready.length > 0) {
-    ready.sort((left, right) => GROUP_PRIORITY[left.group] - GROUP_PRIORITY[right.group] || left.seq - right.seq);
-    const view = ready.shift();
+    const view = ready.pop();
     if (view === undefined) break;
     result.push(view);
+    let added = false;
     for (const dependent of dependents.get(view.proposal_id) ?? []) {
       const left = (indegree.get(dependent) ?? 0) - 1;
       indegree.set(dependent, left);
       const next = byId.get(dependent);
-      if (left === 0 && next !== undefined) ready.push(next);
+      if (left === 0 && next !== undefined) { ready.push(next); added = true; }
     }
+    if (added) sortReady();
   }
   return result;
 }
 
 /** 当前评审队列（全部轮次，一个队列）。 */
-export function queue(ctx: OpContext): ProposalView[] {
-  const loaded = loadQueue(ctx.library.state);
+export function queue(ctx: OpContext, loaded = loadQueue(ctx.library.state)): ProposalView[] {
   return ordered(loaded.proposals.map((proposal) => viewOf(ctx, loaded, proposal)));
 }
 
@@ -399,9 +402,7 @@ export interface TimelineRow {
 }
 
 /** 复核时间线（R13）：每次复核一行，新的在上。 */
-export function timeline(ctx: OpContext): TimelineRow[] {
-  const views = queue(ctx);
-  const loaded = loadQueue(ctx.library.state);
+export function timeline(ctx: OpContext, loaded = loadQueue(ctx.library.state), views = queue(ctx, loaded)): TimelineRow[] {
   const rows: TimelineRow[] = [];
   for (const run of ctx.library.state.review.runs.values()) {
     const runId = run.payload.run_id;

@@ -137,6 +137,9 @@ export interface Queue {
   readonly decisions: ReadonlyMap<string, Decision>;
   /** 全部决定（含被撤回的），按决定的先后。 */
   readonly allDecisions: readonly Decision[];
+  /** 只供本次读取的索引；下次读取从当前事件重新构造。 */
+  readonly dependencies: ReadonlyMap<string, readonly string[]>;
+  readonly replaced: ReadonlySet<string>;
 }
 
 export function loadQueue(state: LibraryState): Queue {
@@ -151,29 +154,39 @@ export function loadQueue(state: LibraryState): Queue {
   }));
   const decisions = new Map<string, Decision>();
   for (const decision of allDecisions) if (!decision.undone) decisions.set(decision.proposalId, decision);
-  return { state, proposals, byId: new Map(proposals.map((proposal) => [proposal.id, proposal])), decisions, allDecisions };
+  const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
+  const creators = new Map<string, string[]>();
+  const dependencies = new Map<string, string[]>();
+  const replaced = new Set<string>();
+  for (const proposal of proposals) {
+    const deps = new Set<string>();
+    if (proposal.overlap?.mode === "继续") deps.add(proposal.overlap.pending_id);
+    if (proposal.overlap?.mode === "取代" && (byId.get(proposal.overlap.pending_id)?.seq ?? Infinity) < proposal.seq) replaced.add(proposal.overlap.pending_id);
+    const referenced = new Set([proposal.target]);
+    for (const event of proposal.events) {
+      for (const key of ["record_id", "parent_id", "new_parent_id", "old_id", "new_id", "from", "to"]) {
+        const value = event.payload[key];
+        if (typeof value === "string") referenced.add(value);
+      }
+    }
+    for (const id of referenced) for (const creator of creators.get(id) ?? []) deps.add(creator);
+    deps.delete(proposal.id);
+    dependencies.set(proposal.id, [...deps].sort());
+    for (const event of proposal.events) {
+      const id = event.type === "record_created" ? event.payload["record_id"] : undefined;
+      if (typeof id === "string") {
+        const list = creators.get(id) ?? [];
+        list.push(proposal.id);
+        creators.set(id, list);
+      }
+    }
+  }
+  return { state, proposals, byId, decisions, allDecisions, dependencies, replaced };
 }
 
 /** G8：依赖由程序推出——基于某处改动继续，或引用了某处更早改动新建的记录。依赖只指向更早的改动，必定无环。 */
 export function dependenciesOf(queue: Queue, proposal: Proposal): string[] {
-  const deps = new Set<string>();
-  if (proposal.overlap?.mode === "继续") deps.add(proposal.overlap.pending_id);
-  const referenced = new Set<string>([proposal.target]);
-  for (const event of proposal.events) {
-    for (const key of ["record_id", "parent_id", "new_parent_id", "old_id", "new_id", "from", "to"]) {
-      const value = event.payload[key];
-      if (typeof value === "string") referenced.add(value);
-    }
-  }
-  for (const other of queue.proposals) {
-    if (other.seq >= proposal.seq) break;
-    for (const event of other.events) {
-      const created = event.type === "record_created" ? event.payload["record_id"] : undefined;
-      if (typeof created === "string" && referenced.has(created)) deps.add(other.id);
-    }
-  }
-  deps.delete(proposal.id);
-  return [...deps].sort();
+  return [...(queue.dependencies.get(proposal.id) ?? [])];
 }
 
 /** G11：提出之后目标又被改过（它所依赖的改动接受时带进来的事件不算）。内容和关系看语义变化，移动看位置变化。 */
@@ -190,7 +203,7 @@ export function statusOf(queue: Queue, proposal: Proposal, seen: Set<string> = n
   const decision = queue.decisions.get(proposal.id);
   if (decision !== undefined) return decision.decision === "拒绝" ? "已拒绝" : "已接受";
   // G10：被后来的改动以“取代”方式覆盖就撤下；取代它的那条后来被拒，它也不回来（你看的是新的那条）
-  if (queue.proposals.some((other) => other.seq > proposal.seq && other.overlap?.pending_id === proposal.id && other.overlap.mode === "取代")) return "已失效（被取代）";
+  if (queue.replaced.has(proposal.id)) return "已失效（被取代）";
   const deps = dependenciesOf(queue, proposal);
   seen.add(proposal.id);
   for (const depId of deps) {

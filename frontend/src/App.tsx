@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import { ChevronsLeft, ChevronsRight, Search } from "lucide-react"
 import { Toaster } from "@/components/ui/sonner"
 import { SearchDialog } from "@/components/SearchDialog"
@@ -91,7 +91,9 @@ export default function App() {
       <PaneHost />
 
       <main className="min-h-0 min-w-0 flex-1 overflow-auto">
-        <Main />
+        <Suspense fallback={<p className="p-6 text-muted-foreground" role="status">正在载入…</p>}>
+          <Main />
+        </Suspense>
       </main>
 
       <nav className="flex justify-around border-t bg-sidebar px-2 pt-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] md:hidden">

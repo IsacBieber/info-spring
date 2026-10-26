@@ -1,6 +1,6 @@
 /** M12 打包（T-95）：编译单文件；setup/guide 在干净目录可用；trees 自动拉起常驻服务并经它返回。 */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,7 @@ describe("M12 打包", () => {
       const home = join(dir, "library");
       const run = (args: string[]): { code: number; out: string } => {
         const result = Bun.spawnSync([binary, ...args], {
+          cwd: dir,
           env: { ...process.env, SPRING_HOME: home },
           stdout: "pipe",
           stderr: "pipe",
@@ -60,6 +61,14 @@ describe("M12 打包", () => {
         const page = await (await fetch(`http://127.0.0.1:${port}/`)).text();
         expect(page).toContain(`<meta name="spring-token" content="${token}">`);
         expect(page).toContain("/assets/");
+        // 动态导入的编辑器、图谱及其样式也必须内嵌；只检查首页不能发现漏包。
+        const assets = join(REPO_ROOT, "frontend", "dist", "assets");
+        await Promise.all(readdirSync(assets).filter((name) => /\.(js|css)$/u.test(name)).map(async (name) => {
+          const response = await fetch(`http://127.0.0.1:${port}/assets/${name}`);
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-type")).toMatch(name.endsWith(".css") ? /text\/css/u : /(?:application|text)\/javascript/u);
+          expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array(readFileSync(join(assets, name))));
+        }));
       }
       process.kill(pid);
     } finally {

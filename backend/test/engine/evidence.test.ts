@@ -126,6 +126,28 @@ function assertMatchesOracle(store: Store): void {
 }
 
 describe("T-23 依据树", () => {
+  test("内容和重复判断没有改变起点时依据仍正确；起点失效及重新确认会传到下游", () => {
+    const { store, cleanup } = openTempStore();
+    const at = "2026-10-27T00:00:00Z";
+    try {
+      store.appendEvents([recordCreated("A", "起点", { root: true }), recordCreated("B", "中间"), recordCreated("C", "下游"), support("ab", "A", "B"), support("bc", "B", "C")]);
+      const check = (events: NewEvent[], expected: number): void => {
+        store.appendEvents(events);
+        expect(evidenceFlags(store).get("C")).toBe(expected);
+        assertMatchesOracle(store);
+        checkInvariants(store);
+      };
+      check([judgment("A", "一致")], 1);
+      check([judgment("A", "一致")], 1);
+      check([{ type: "content_revised", actor: "agent:test", at, payload: { record_id: "B", aspect: "detail", value: "改下游文字" } }], 1);
+      check([{ type: "content_revised", actor: "agent:test", at, payload: { record_id: "A", aspect: "detail", value: "改起点文字" } }], 0);
+      check([judgment("A", "一致")], 0); // 旧内容版本的判断不能恢复起点
+      check([{ type: "judgment_recorded", actor: "agent:reviewer", at, payload: { record_id: "A", content_version: 2, run_id: "run", verdict: "一致", key_points: [], uncited: [], note: "重查" } }], 1);
+      check([{ type: "root_state_updated", actor: "agent:test", at, payload: { record_id: "A", goal: "新目标", progress: "新进展", basis: [] } }], 0);
+      expect(store.verify().ok).toBe(true);
+    } finally { cleanup(); }
+  });
+
   test("删不在树上的边：有依据集合不变", () => {
     const { store, cleanup } = openTempStore();
     try {

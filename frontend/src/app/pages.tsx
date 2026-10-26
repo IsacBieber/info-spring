@@ -1,12 +1,14 @@
-import type { ComponentType } from "react"
+import { lazy, type ComponentType } from "react"
 import { BookOpen, GitPullRequestArrow, Home as HomeIcon, NotebookPen, Settings as SettingsIcon, type LucideIcon } from "lucide-react"
 import { Home } from "@/pages/Home"
-import { LibraryMain } from "@/pages/library/LibraryMain"
 import { LibraryPane } from "@/pages/library/LibraryPane"
-import { NotesMain } from "@/pages/notes/NotesMain"
 import { NotesPane } from "@/pages/notes/NotesPane"
-import { Review } from "@/pages/Review"
-import { Settings } from "@/pages/Settings"
+
+// 编辑器和关系图只在进入相应页面时下载，首页不加载它们的依赖。
+const LibraryMain = lazy(() => import("@/pages/library/LibraryMain").then((m) => ({ default: m.LibraryMain })))
+const NotesMain = lazy(() => import("@/pages/notes/NotesMain").then((m) => ({ default: m.NotesMain })))
+const Review = lazy(() => import("@/pages/Review").then((m) => ({ default: m.Review })))
+const Settings = lazy(() => import("@/pages/Settings").then((m) => ({ default: m.Settings })))
 
 // 页面注册表：导航、路由、目录栏都从这里派生。新增页面只改这一处。
 export type PageDef = {

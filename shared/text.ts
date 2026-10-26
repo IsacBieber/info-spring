@@ -152,75 +152,25 @@ export interface QuoteNotFound {
 
 export type QuoteSearchResult = QuoteFound | QuoteAmbiguous | QuoteNotFound;
 
-interface NormalizedSource {
-  readonly text: string;
-  /** 规范化文本每个码元对应的原文起点（码元下标）。 */
-  readonly originalStarts: readonly number[];
-  /** 规范化文本每个码元对应的原文终点（码元下标，左闭右开）。 */
-  readonly originalEnds: readonly number[];
-}
-
-/** 生成规范化文本，并保留每个字回原文的位置（含被合并的空白段）。 */
-function normalizeWithIndex(source: string): NormalizedSource {
-  interface Part {
-    readonly text: string;
-    readonly start: number;
-    readonly end: number;
-    readonly space: boolean;
-  }
-  const parts: Part[] = [];
-  let index = 0;
-  while (index < source.length) {
-    const codePoint = source.codePointAt(index);
-    if (codePoint === undefined) break;
-    const char = String.fromCodePoint(codePoint);
-    const isSpace = /\s/u.test(char);
-    if (isSpace) {
-      const start = index;
-      index += char.length;
-      while (index < source.length) {
-        const nextCodePoint = source.codePointAt(index);
-        if (nextCodePoint === undefined) break;
-        const nextChar = String.fromCodePoint(nextCodePoint);
-        if (!/\s/u.test(nextChar)) break;
-        index += nextChar.length;
-      }
-      parts.push({ text: " ", start, end: index, space: true });
-    } else {
-      parts.push({ text: char, start: index, end: index + char.length, space: false });
-      index += char.length;
+/** 只在唯一命中后定位两个边界，不给整份原文的每个字建立位置表。引文首尾没有空白。 */
+function originalRange(source: string, start: number, end: number): Pick<QuoteFound, "originalStart" | "originalEnd"> {
+  let normalized = 0;
+  let originalStart = 0;
+  for (const match of source.matchAll(/\S+/gu)) {
+    if (normalized > 0) normalized += 1; // 两段非空白文字之间的空白规范化成一个空格
+    const next = normalized + match[0].length;
+    if (start >= normalized && start < next) originalStart = match.index + start - normalized;
+    if (end > normalized && end <= next) {
+      let originalEnd = match.index + end - normalized;
+      // 与原有位置表一致：即使引文截在代理对中间，终点也包含这个完整码点。
+      const last = source.charCodeAt(originalEnd - 1);
+      const following = source.charCodeAt(originalEnd);
+      if (last >= 0xd800 && last <= 0xdbff && following >= 0xdc00 && following <= 0xdfff) originalEnd += 1;
+      return { originalStart, originalEnd };
     }
+    normalized = next;
   }
-
-  const firstReal = parts.findIndex((part) => !part.space);
-  if (firstReal < 0) {
-    return { text: "", originalStarts: [], originalEnds: [] };
-  }
-  let lastReal = parts.length - 1;
-  while (lastReal >= 0 && (parts[lastReal]?.space ?? false)) lastReal -= 1;
-
-  const kept: Part[] = [];
-  for (let cursor = firstReal; cursor <= lastReal; cursor += 1) {
-    const part = parts[cursor];
-    if (part === undefined) continue;
-    if (part.space) {
-      const previous = kept[kept.length - 1];
-      if (previous === undefined || previous.space) continue;
-    }
-    kept.push(part);
-  }
-
-  const originalStarts: number[] = [];
-  const originalEnds: number[] = [];
-  let text = "";
-  for (const part of kept) {
-    for (let offset = 0; offset < part.text.length; offset += 1) {
-      originalStarts.push(part.start + offset);
-      originalEnds.push(part.space ? part.end : part.end);
-    }
-    text += part.text;
-  }
-  return { text, originalStarts, originalEnds };
+  throw new Error("引文的规范化位置无法映射回原文");
 }
 
 /** 最长公共子序列长度（按码点），用来找“与引文重合字最多的一句”。 */
@@ -253,29 +203,29 @@ export function findQuote(source: string, quote: string): QuoteSearchResult {
   if (normalizedQuote.length === 0) {
     return { kind: "not_found", nearestSentence: "", overlap: 0 };
   }
-  const normalized = normalizeWithIndex(source);
-  const positions: number[] = [];
+  const normalized = normalizeText(source);
+  let count = 0;
+  let only = -1;
   let from = 0;
-  while (from <= normalized.text.length) {
-    const found = normalized.text.indexOf(normalizedQuote, from);
+  while (from <= normalized.length) {
+    const found = normalized.indexOf(normalizedQuote, from);
     if (found < 0) break;
-    positions.push(found);
+    count += 1;
+    only = found;
     from = found + 1;
   }
 
-  const only = positions[0];
-  if (positions.length === 1 && only !== undefined) {
+  if (count === 1) {
     const end = only + normalizedQuote.length;
     return {
       kind: "found",
       start: only,
       end,
-      originalStart: normalized.originalStarts[only] ?? 0,
-      originalEnd: normalized.originalEnds[end - 1] ?? source.length,
+      ...originalRange(source, only, end),
     };
   }
-  if (positions.length > 1) {
-    return { kind: "ambiguous", count: positions.length };
+  if (count > 1) {
+    return { kind: "ambiguous", count };
   }
 
   const quoteChars = Array.from(normalizedQuote);

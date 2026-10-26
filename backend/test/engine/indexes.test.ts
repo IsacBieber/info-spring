@@ -7,6 +7,7 @@ import { restoreState, serializeState } from "../../src/engine/snapshot";
 import { buildTextIndexes, createState, Index, recordText, type LibraryState } from "../../src/engine/state";
 import { asStoredEvents } from "../support/scenario";
 import { generate } from "../support/generator";
+import { openTempStore } from "../support/helpers";
 
 function expectedIndexes(state: LibraryState): Record<string, Array<[string, string[]]>> {
   const build = (fill: (index: Index) => void): Array<[string, string[]]> => {
@@ -38,6 +39,40 @@ function actualIndexes(state: LibraryState): Record<string, Array<[string, strin
 }
 
 describe("引擎的反向索引", () => {
+  test("普通文字修订保留引文位置；换引文、新增、删除、失败回滚及快照恢复仍正确", () => {
+    const { store, cleanup } = openTempStore();
+    const at = "2026-10-27T00:00:00Z";
+    const actor = "agent:test";
+    try {
+      store.appendEvents([
+        { type: "source_captured", actor, at, payload: { source_id: "s1", kind: "手动", locator: "一", text: " 甲\n\t乙。", previous_source_id: null } },
+        { type: "source_captured", actor, at, payload: { source_id: "s2", kind: "手动", locator: "二", text: "丙😀丁。", previous_source_id: null } },
+        { type: "record_created", actor, at, payload: { record_id: "r", title: "记录", purpose: "测试", parent_id: null, detail: "内容", source_ids: ["s1"], key_points: [{ kp_id: "k1", text: "结论", cite: { source_id: "s1", quote: "甲 乙" } }] } },
+      ]);
+      const initial = { source_id: "s1", start: 1, end: 5, record_id: "r", kp_id: "k1" };
+      for (const aspect of ["title", "purpose", "detail"]) {
+        store.appendEvents([{ type: "content_revised", actor, at, payload: { record_id: "r", aspect, value: "新文字" } }]);
+        expect([...store.state.quoteRanges.values()]).toEqual([initial]);
+      }
+      store.appendEvents([{ type: "content_revised", actor, at, payload: { record_id: "r", aspect: "key:k1", value: { text: "换引文", cite: { source_id: "s2", quote: "丙😀" } } } }]);
+      const changed = { source_id: "s2", start: 0, end: 3, record_id: "r", kp_id: "k1" };
+      expect([...store.state.quoteRanges.values()]).toEqual([changed]);
+      expect([...store.state.citers.get("s1")]).toEqual([]);
+      expect([...store.state.rangesBySource.get("s1")]).toEqual([]);
+      expect(() => store.write([{ type: "content_revised", actor, at, payload: { record_id: "r", aspect: "key_remove:k1", value: null } }], { failAfter: "apply" })).toThrow();
+      expect([...store.state.quoteRanges.values()]).toEqual([changed]);
+      store.appendEvents([{ type: "content_revised", actor, at, payload: { record_id: "r", aspect: "key_add", value: { kp_id: "k2", text: "加引文", cite: { source_id: "s1", quote: "甲 乙" } } } }]);
+      expect(store.state.quoteRanges.size).toBe(2);
+      store.appendEvents([{ type: "content_revised", actor, at, payload: { record_id: "r", aspect: "key_remove:k1", value: null } }]);
+      expect([...store.state.quoteRanges.values()]).toEqual([{ ...initial, kp_id: "k2" }]);
+      store.snapshot();
+      store.reload();
+      expect([...store.state.quoteRanges.values()]).toEqual([{ ...initial, kp_id: "k2" }]);
+      expect(actualIndexes(store.state)).toEqual(expectedIndexes(store.state));
+      expect(store.verify().ok).toBe(true);
+    } finally { cleanup(); }
+  });
+
   test("30 个种子 × 200 条：增量维护的索引 = 直接重算；快照恢复后也相等", () => {
     for (let seed = 1; seed <= 30; seed += 1) {
       const events = generate(seed, 200).events;
