@@ -4,6 +4,9 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write # 往 Releases 上传文件要写权限（默认只给读）
+
 jobs:
   build:
     strategy:
@@ -23,7 +26,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun test
+      - run: bun test --timeout 60000 # GitHub 的机器比本机慢，单个测试的上限放宽到 60 秒
       - run: bun run typecheck
       - run: bun build --compile --target=${{ matrix.target }} backend/src/server/cli.ts --outfile dist/${{ matrix.out }}
       - uses: softprops/action-gh-release@v2
