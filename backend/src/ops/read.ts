@@ -148,23 +148,39 @@ export interface SearchHitView {
   readonly title: string;
   readonly snippet: string;
   readonly score: number;
+  /** bigram=正常命中；weak=二元组零命中后的单字兜底（只是字面相关，不是结论）。 */
+  readonly mode: "bigram" | "weak";
 }
 
-export function search(ctx: OpContext, input: { query: string; limit?: number }): { hits: SearchHitView[]; token: string } {
+export interface SearchResponse {
+  readonly hits: SearchHitView[];
+  readonly token: string;
+  /** 命中全是弱匹配（含没有命中）：调用方应换词或向用户确认术语，别把“没搜到”当“库里没有”。 */
+  readonly weak: boolean;
+  readonly hint?: string;
+}
+
+export function search(ctx: OpContext, input: { query: string; limit?: number }): SearchResponse {
   const state = ctx.library.state;
   const hits = searchAll(state, input.query, input.limit ?? 20).flatMap((hit): SearchHitView[] => {
     if (hit.kind === "record") {
       const record = state.records.get(hit.id);
-      return record === undefined ? [] : [{ kind: "record", id: hit.id, title: record.title, snippet: record.purpose, score: hit.score }];
+      return record === undefined ? [] : [{ kind: "record", id: hit.id, title: record.title, snippet: record.purpose, score: hit.score, mode: hit.mode }];
     }
     if (hit.kind === "source") {
       const source = state.sources.get(hit.id);
-      return source === undefined ? [] : [{ kind: "source", id: hit.id, title: source.locator, snippet: source.text.slice(0, 120), score: hit.score }];
+      return source === undefined ? [] : [{ kind: "source", id: hit.id, title: source.locator, snippet: source.text.slice(0, 120), score: hit.score, mode: hit.mode }];
     }
     const note = state.notes.get(hit.id);
-    return note === undefined ? [] : [{ kind: "note", id: hit.id, title: note.title, snippet: blocksToPlainText(note.blocks).slice(0, 120), score: hit.score }];
+    return note === undefined ? [] : [{ kind: "note", id: hit.id, title: note.title, snippet: blocksToPlainText(note.blocks).slice(0, 120), score: hit.score, mode: hit.mode }];
   });
-  return { hits, token: issueToken(ctx, hits.filter((hit) => hit.kind === "record").map((hit) => hit.id)) };
+  const weak = hits.every((hit) => hit.mode === "weak");
+  const token = issueToken(ctx, hits.filter((hit) => hit.kind === "record").map((hit) => hit.id));
+  if (hits.length === 0) {
+    return { hits, token, weak, hint: "没有命中。库里可能没有这个说法，也可能术语不同（例如“单例”对“单实验”）：先换关键词，或直接告诉用户“库里没有”。" };
+  }
+  if (weak) return { hits, token, weak, hint: "以下全是弱匹配（二元组没命中，按单字兜底），只说明字面相关、不是结论；换更准的词，或先向用户确认术语。" };
+  return { hits, token, weak };
 }
 
 // ---- prepare ---------------------------------------------------------------

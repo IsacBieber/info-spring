@@ -5,8 +5,8 @@
  *   score(u) = 自身 · sim(u) + 子 · max(sim(u 的子记录)) + 后代 · Σ sim(更远后代) / 2^(距离 − 1)
  * 被取代的记录不当候选；取前 5。权重从设置读（T-42 用创建历史拟合），没有就用初值。
  */
-import { bigrams, findQuote, normalizeText } from "../../../shared/text";
-import type { LibraryState } from "../engine/state";
+import { bigrams, findQuote, isWideCodePoint, normalizeText } from "../../../shared/text";
+import { recordText, type LibraryState } from "../engine/state";
 import type { Ledger } from "../persist/ledger";
 import type { ResolvedRequest } from "../rules/plan";
 import { blocksToPlainText } from "./notes";
@@ -85,11 +85,25 @@ export function rankCandidates(state: LibraryState, text: string, weights: Candi
   return ranked.sort(byScore).slice(0, TOP_CANDIDATES).map(([record_id, score]) => ({ record_id, score }));
 }
 
+/**
+ * 命中强度：
+ * - bigram：二元组命中，正常结果；
+ * - weak：二元组一个都命中不了时的单字兜底结果——查询词和库里的写法可能不同（如“单例”对“单实验”），
+ *   只能按单字召回，属于“可能是这个意思，需要确认”，不是结论。
+ */
+export type HitMode = "bigram" | "weak";
+
 export interface SearchHit {
   readonly kind: "record" | "source" | "note";
   readonly id: string;
   readonly score: number;
+  readonly mode: HitMode;
 }
+
+/** 弱匹配权重：单字 idf 之和乘这个系数，排序时永远在二元组命中之后。 */
+const WEAK_FACTOR = 0.3;
+/** 弱匹配最多给几条记录（多了就是噪音，宁可让调用方换词）。 */
+const WEAK_RECORDS = 5;
 
 function overlap(queryGrams: ReadonlySet<string>, text: string): number {
   const grams = bigrams(text);
@@ -98,22 +112,94 @@ function overlap(queryGrams: ReadonlySet<string>, text: string): number {
   return shared;
 }
 
-/** 在记录、原文、笔记里搜（记录走索引；原文和笔记数量少，直接比）。 */
+/** 查询里的汉字（弱匹配只认汉字：ASCII 单字太吵，拉丁词二元组本来就能对上）。 */
+function queryChars(text: string): string[] {
+  const chars = new Set<string>();
+  for (const char of normalizeText(text)) {
+    if (char.trim().length > 0 && isWideCodePoint(char.codePointAt(0) ?? 0)) chars.add(char);
+  }
+  return [...chars];
+}
+
+function charOverlap(queryChars: ReadonlySet<string>, text: string): number {
+  let shared = 0;
+  for (const char of queryChars) if (text.includes(char)) shared += 1;
+  return shared;
+}
+
+/**
+ * 弱匹配（单字兜底）：二元组零命中时，按单字 idf 召回有效记录。
+ * 覆盖门槛 = 查询汉字数的一半（至少 1 个）：只沾一个字的不算“可能是它”，否则长查询会召一大片噪音。
+ * 只扫有效记录——库的规模是几百到上万条，只在零命中时走一次，不在热路径上。
+ */
+export function weakSimilarities(state: LibraryState, query: string, exclude: ReadonlySet<string> = new Set()): Map<string, number> {
+  const chars = queryChars(query);
+  if (chars.length === 0) return new Map();
+  const charSet = new Set(chars);
+  const coverageMinimum = Math.max(1, Math.ceil(chars.length / 2));
+  const records: Array<{ id: string; text: string }> = [];
+  for (const [id, record] of state.records) {
+    if (record.valid && !exclude.has(id)) records.push({ id, text: recordText(record) });
+  }
+  const total = records.length || 1;
+  const scores = new Map<string, number>();
+  const covered = new Map<string, number>();
+  for (const char of chars) {
+    const matched = records.filter((record) => record.text.includes(char));
+    if (matched.length === 0) continue;
+    const idf = Math.log(1 + total / matched.length);
+    for (const record of matched) {
+      scores.set(record.id, (scores.get(record.id) ?? 0) + idf * WEAK_FACTOR);
+      covered.set(record.id, (covered.get(record.id) ?? 0) + 1);
+    }
+  }
+  for (const id of scores.keys()) {
+    if ((covered.get(id) ?? 0) < Math.min(coverageMinimum, charSet.size)) scores.delete(id);
+  }
+  return scores;
+}
+
+function modeRank(mode: HitMode): number {
+  return mode === "bigram" ? 0 : 1;
+}
+
+/** 在记录、原文、笔记里搜（记录走索引；原文和笔记数量少，直接比；二元组零命中时退到单字兜底）。 */
 export function searchAll(state: LibraryState, query: string, limit = 20): SearchHit[] {
   const queryGrams = bigrams(query);
   if (queryGrams.size === 0) return [];
-  const hits: SearchHit[] = [...similarities(state, query)].map(([id, score]) => ({ kind: "record", id, score }));
+  const hits: SearchHit[] = [...similarities(state, query)].map(([id, score]) => ({ kind: "record", id, score, mode: "bigram" }));
   const minimum = Math.max(1, Math.ceil(queryGrams.size / 2));
   for (const source of state.sources.values()) {
     const shared = overlap(queryGrams, source.text);
-    if (shared >= minimum) hits.push({ kind: "source", id: source.id, score: shared });
+    if (shared >= minimum) hits.push({ kind: "source", id: source.id, score: shared, mode: "bigram" });
   }
   for (const note of state.notes.values()) {
     if (note.trashed) continue;
     const shared = overlap(queryGrams, `${note.title}\n${blocksToPlainText(note.blocks)}`);
-    if (shared >= minimum) hits.push({ kind: "note", id: note.id, score: shared });
+    if (shared >= minimum) hits.push({ kind: "note", id: note.id, score: shared, mode: "bigram" });
   }
-  return hits.sort((left, right) => right.score - left.score || (left.id < right.id ? -1 : 1)).slice(0, limit);
+  const strong = hits.some((hit) => hit.mode === "bigram" && hit.kind === "record");
+  if (!strong) {
+    const chars = queryChars(query);
+    const charSet = new Set(chars);
+    const charMinimum = Math.max(1, Math.ceil(chars.length / 2));
+    const weak = [...weakSimilarities(state, query)]
+      .sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1))
+      .slice(0, WEAK_RECORDS);
+    for (const [id, score] of weak) hits.push({ kind: "record", id, score, mode: "weak" });
+    for (const source of state.sources.values()) {
+      const shared = charOverlap(charSet, source.text);
+      if (shared >= charMinimum) hits.push({ kind: "source", id: source.id, score: shared * WEAK_FACTOR, mode: "weak" });
+    }
+    for (const note of state.notes.values()) {
+      if (note.trashed) continue;
+      const shared = charOverlap(charSet, `${note.title}\n${blocksToPlainText(note.blocks)}`);
+      if (shared >= charMinimum) hits.push({ kind: "note", id: note.id, score: shared * WEAK_FACTOR, mode: "weak" });
+    }
+  }
+  return hits
+    .sort((left, right) => modeRank(left.mode) - modeRank(right.mode) || right.score - left.score || (left.id < right.id ? -1 : 1))
+    .slice(0, limit);
 }
 
 export interface RelatedRecord {
