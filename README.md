@@ -24,17 +24,19 @@
 | `backend/` | 正式后端（按实现方案逐个里程碑实现，从 M0 起） |
 | `shared/` | 前后端共用：结构定义、文字处理、版面常数 |
 
-## 运行前端
+## 网页
 
-需要 Node.js 22 或更新版本。
+装好以后运行 `spring web`，它会打印网页地址（只在本机能打开）。网页已经内嵌在 `spring` 程序里：首页、资料、笔记、评审都读写同一个库，Agent 写入后页面自动刷新。
+
+开发前端（需要 Node.js 22 或更新版本）：先让服务跑起来（`spring web`），从 `~/info-spring/service.lock` 里看端口和口令，然后
 
 ```text
 cd frontend
 npm install
-npm run dev
+SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
 ```
 
-打开 http://localhost:5173 。目前使用 `src/data/sample.ts` 里的示例数据，尚未连接后端。
+打开 http://localhost:5173 ，`/api` 会转给本机服务。打包（网页一起内嵌）：先 `npm run build`，再在仓库根目录 `bun run build`。
 
 ## 后端开发
 

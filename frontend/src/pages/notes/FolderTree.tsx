@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ChevronRight, FilePlus, Folder as FolderIcon, FolderPlus } from "lucide-react"
-import type { Folder, Note } from "@/data/sample"
+import type { Folder, Note } from "@/data/types"
 import { cn } from "@/lib/utils"
 
 const rowAction = "grid size-6 place-items-center rounded text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
@@ -32,7 +32,7 @@ export function FolderTree({ parent, depth, folders, notes, current, onOpen, onN
                 <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
               </button>
               <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
-              <input aria-label="文件夹名称" value={f.name} onChange={(e) => onRename(f.id, e.target.value)} className="min-w-0 flex-1 bg-transparent py-[5px] text-list outline-none" />
+              <FolderName folder={f} onRename={onRename} />
               <button className={rowAction} title="在这里新建笔记" aria-label="在这里新建笔记" onClick={() => onNewNote(f.id)}>
                 <FilePlus className="size-3.5" />
               </button>
@@ -63,5 +63,25 @@ export function NoteRow({ note, active, onOpen, indent = 8 }: { note: Note; acti
       <span className="truncate">{note.title || "无标题笔记"}</span>
       <time className="shrink-0 font-mono text-badge text-muted-foreground">{note.updated}</time>
     </button>
+  )
+}
+
+// 文件夹名：边改边显示，离开输入框或按回车时才保存
+function FolderName({ folder, onRename }: { folder: Folder; onRename: (id: string, name: string) => void }) {
+  const [name, setName] = useState(folder.name)
+  const commit = () => {
+    const trimmed = name.trim()
+    if (!trimmed) setName(folder.name)
+    else if (trimmed !== folder.name) onRename(folder.id, trimmed)
+  }
+  return (
+    <input
+      aria-label="文件夹名称"
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      className="min-w-0 flex-1 bg-transparent py-[5px] text-list outline-none"
+    />
   )
 }

@@ -460,6 +460,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       const note = state.notes.get(event.payload.note_id);
       if (note !== undefined) {
         note.blocks = event.payload.blocks;
+        if (event.payload.title !== undefined) note.title = event.payload.title;
         note.rev += 1;
       }
       break;

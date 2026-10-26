@@ -91,7 +91,7 @@ export const EVENT_SCHEMAS = {
   }),
   review_undone: z.looseObject({ decision_id: z.string() }),
   note_created: z.looseObject({ note_id: z.string(), folder_id: z.string(), title: z.string() }),
-  note_saved: z.looseObject({ note_id: z.string(), base_rev: z.number(), blocks: z.array(z.unknown()) }),
+  note_saved: z.looseObject({ note_id: z.string(), base_rev: z.number(), blocks: z.array(z.unknown()), title: z.string().optional() }),
   note_moved: z.looseObject({ note_id: z.string(), folder_id: z.string() }),
   folder_created: z.looseObject({ folder_id: z.string(), name: z.string(), parent_id: z.string().nullable() }),
   folder_renamed: z.looseObject({ folder_id: z.string(), name: z.string() }),

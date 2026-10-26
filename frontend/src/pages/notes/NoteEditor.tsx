@@ -5,8 +5,8 @@ import { zh } from "@blocknote/core/locales"
 import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
-import { NOTE_STARTERS, type Note } from "@/data/sample"
 import { noteSchema } from "@/lib/noteSchema"
+import { op } from "@/lib/api"
 import { usePersistentState } from "@/lib/usePersistentState"
 import { cn } from "@/lib/utils"
 import { useData } from "@/state/data"
@@ -33,13 +33,18 @@ function countChars(blocks: unknown[]): number {
 }
 
 export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; onReady: (e: Ed) => void }) {
-  const { notes, setNotes } = useData()
+  const { notes } = useData()
   const { resolvedTheme } = useSettings()
   const note = notes.find((n) => n.id === id)!
-  const [saved, setSaved] = useState(true)
+  const [title, setTitle] = useState(note.title)
+  const [status, setStatus] = useState<"saved" | "saving" | "conflict">("saved")
   const timer = useRef<number | undefined>(undefined)
+  // 保存带“基于第几版”（规则 I4）：每次保存成功版本加一；同一时间只有一次保存在路上
+  const rev = useRef(note.rev)
+  const draft = useRef<{ title: string; blocks: unknown[] } | null>(null)
+  const inFlight = useRef(false)
 
-  const initial = (note.blocks as PartialBlock[] | undefined)?.length ? (note.blocks as PartialBlock[]) : (NOTE_STARTERS[id] as PartialBlock[] | undefined)
+  const initial = note.blocks.length ? (note.blocks as PartialBlock[]) : undefined
   const editor = useCreateBlockNote({ schema: noteSchema, dictionary: zh, heading: { levels: [1, 2, 3, 4, 5, 6] }, initialContent: initial })
   const width = usePaperWidth()
   const [chars, setChars] = useState(() => countChars(editor.document))
@@ -47,13 +52,38 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   useEffect(() => {
     onReady(editor as unknown as Ed)
   }, [editor, onReady])
-  useEffect(() => () => window.clearTimeout(timer.current), [])
+  // 关掉这篇（换笔记、离开页面）时，没保存的立刻存
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current)
+      void flush()
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
 
-  const update = (patch: Partial<Note>) => {
-    setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, ...patch, updated: "刚刚" } : n)))
-    setSaved(false)
+  const flush = async () => {
+    if (inFlight.current || !draft.current) return
+    const next = draft.current
+    draft.current = null
+    inFlight.current = true
+    const result = await op("note_save", { note_id: id, base_rev: rev.current, title: next.title, blocks: next.blocks })
+    inFlight.current = false
+    if (!result.ok) {
+      setStatus("conflict")
+      return
+    }
+    rev.current += 1
+    if (draft.current) void flush()
+    else setStatus("saved")
+  }
+
+  const update = (patch: { title?: string }) => {
+    if (status === "conflict") return
+    draft.current = { title: patch.title ?? title, blocks: editor.document }
+    setStatus("saving")
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setSaved(true), 600)
+    timer.current = window.setTimeout(() => void flush(), 600)
   }
 
   return (
@@ -65,8 +95,11 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
           <div className="h-5 text-meta text-muted-foreground">{path.length ? path.join(" / ") : "未分类"}</div>
           <input
             id="note-title"
-            value={note.title}
-            onChange={(e) => update({ title: e.target.value })}
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value)
+              update({ title: e.target.value })
+            }}
             placeholder="无标题笔记"
             className="mt-1 w-full bg-transparent text-display font-semibold leading-snug outline-none placeholder:text-muted-foreground/50"
           />
@@ -76,7 +109,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
             editor={editor}
             theme={resolvedTheme}
             onChange={() => {
-              update({ blocks: editor.document })
+              update({})
               setChars(countChars(editor.document))
             }}
           />
@@ -85,7 +118,9 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
       </div>
       <footer className="flex justify-center gap-3 border-t px-4 py-2 text-meta text-muted-foreground">
         <span className="tabular-nums">{chars} 字</span>
-        <span>{saved ? "已保存" : "正在保存…"}</span>
+        <span className={cn(status === "conflict" && "text-destructive")}>
+          {status === "saved" ? "已保存" : status === "saving" ? "正在保存…" : "没保存：这篇笔记在别处改过，刷新页面看最新版本"}
+        </span>
         <span>自动保存到本地知识库</span>
       </footer>
     </div>

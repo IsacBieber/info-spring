@@ -25,10 +25,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: bun install --frozen-lockfile
+      # 网页先构建，打包时内嵌进程序
+      - run: npm ci && npm run build
+        working-directory: frontend
       - run: bun test --timeout 60000 # GitHub 的机器比本机慢，单个测试的上限放宽到 60 秒
       - run: bun run typecheck
-      - run: bun build --compile --target=${{ matrix.target }} backend/src/server/cli.ts --outfile dist/${{ matrix.out }}
+      - run: bun scripts/build.ts --target=${{ matrix.target }} --outfile=dist/${{ matrix.out }}
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/${{ matrix.out }}

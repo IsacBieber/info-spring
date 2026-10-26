@@ -1,4 +1,4 @@
-import type { Trust } from "@/data/sample"
+import type { Trust } from "@/data/types"
 import { cn } from "@/lib/utils"
 
 export const TRUST_LABEL: Record<Trust, string> = { ok: "有依据", none: "未核实", disputed: "有争议" }

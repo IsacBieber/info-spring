@@ -1,87 +1,144 @@
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react"
-import {
-  ARCHIVE, CHANGES, FOLDERS, NOTES, RECORDS, RELATIONS,
-  type ArchiveEntry, type Change, type Folder, type Note, type RecordItem,
-} from "@/data/sample"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { ArchiveEntry, Folder, Note, Proposal, RecordItem, Relation, ReviewRun, Trust } from "@/data/types"
+import { isOpenStatus } from "@/data/types"
+import { getJson } from "@/lib/api"
 import { derive, type Derived } from "@/lib/derive"
 
-export type Decision = { state: "accepted" | "rejected"; comment?: string; chosen?: string; edited?: string }
+// 数据层：从本机服务取全库的当前样子（/api/snapshot），服务推送有新事件时整份重取。
+// 页面只读这里；写操作直接调 lib/api 的 op()，写完等推送刷新，不在前端自己改数据。
 
-// 数据层：记录、评审决定、笔记、文件夹。以后接后端时只替换这一层。
 type Data = {
+  loaded: boolean
+  error: string | null
   records: RecordItem[]
+  relations: Relation[]
   d: Derived
-  decisions: Record<string, Decision>
-  decide: (id: string, decision: Decision | null) => void
+  proposals: Proposal[]
+  runs: ReviewRun[]
   notes: Note[]
-  setNotes: (fn: (n: Note[]) => Note[]) => void
   folders: Folder[]
-  setFolders: (fn: (f: Folder[]) => Folder[]) => void
   archive: ArchiveEntry[]
+  /** 写完立刻重取（不等推送）。 */
+  refresh: () => Promise<void>
 }
+
+// ---- 接口返回的形状（后端 ops/web.ts） ----
+
+type WebRecord = {
+  id: string
+  parent: string | null
+  root: boolean
+  title: string
+  purpose: string
+  goal: string | null
+  progress: string | null
+  key_points: { kp_id: string; text: string; cite: { source_id: string; quote: string } | null }[]
+  detail: string
+  trust: "有依据" | "未核实" | "有争议"
+  decision: boolean
+  superseded_by: string | null
+  updated_at: string
+}
+
+type Snapshot = {
+  seq: number
+  records: WebRecord[]
+  relations: { id: string; type: string; from: string; to: string }[]
+  folders: { id: string; name: string; parent: string | null }[]
+  notes: { id: string; title: string; folder_id: string; blocks: unknown[]; rev: number; updated_at: string }[]
+  review: { proposals: Proposal[]; timeline: ReviewRun[] }
+  archive: { call_id: string; ok: boolean; at: string; titles: string[]; reason: string | null; attempts: number }[]
+}
+
+const TRUST: Record<WebRecord["trust"], Trust> = { 有依据: "ok", 未核实: "none", 有争议: "disputed" }
+const RELATION: Record<string, Relation["type"]> = { 支持: "supports", 矛盾: "contradicts", 引用: "cites", 相关: "related" }
+
+/** 后端的时间（ISO）显示成“10-25 18:40”。 */
+export function shortTime(iso: string): string {
+  const t = new Date(iso)
+  if (Number.isNaN(t.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${pad(t.getMonth() + 1)}-${pad(t.getDate())} ${pad(t.getHours())}:${pad(t.getMinutes())}`
+}
+
+function toRecord(r: WebRecord): RecordItem {
+  return {
+    id: r.id,
+    parent: r.parent,
+    root: r.root || undefined,
+    title: r.title,
+    purpose: r.purpose,
+    state: r.root ? { goal: r.goal ?? "", progress: r.progress ?? "" } : undefined,
+    keyPoints: r.key_points.map((k) => ({ id: k.kp_id, text: k.text, cite: k.cite ? { sourceId: k.cite.source_id, quote: k.cite.quote } : undefined })),
+    detail: r.detail,
+    trust: TRUST[r.trust],
+    decision: r.decision || undefined,
+    supersededBy: r.superseded_by ?? undefined,
+    updated: shortTime(r.updated_at),
+  }
+}
+
+function fromSnapshot(s: Snapshot) {
+  const records = s.records.map(toRecord)
+  const relations: Relation[] = [
+    ...s.relations.map((x) => ({ from: x.from, to: x.to, type: RELATION[x.type] ?? "related" })),
+    ...records.flatMap((r) => (r.supersededBy ? [{ from: r.supersededBy, to: r.id, type: "supersedes" as const }] : [])),
+  ]
+  return {
+    records,
+    relations,
+    proposals: s.review.proposals,
+    runs: s.review.timeline,
+    folders: s.folders,
+    notes: s.notes.map((n) => ({ id: n.id, title: n.title, folderId: n.folder_id === "" ? null : n.folder_id, blocks: n.blocks, rev: n.rev, updated: shortTime(n.updated_at) })),
+    archive: s.archive.map((a) => ({ id: a.call_id, ok: a.ok, titles: a.titles, at: shortTime(a.at), reason: a.reason ?? undefined, tries: a.attempts })),
+  }
+}
+
+const EMPTY = fromSnapshot({ seq: 0, records: [], relations: [], folders: [], notes: [], review: { proposals: [], timeline: [] }, archive: [] })
 
 const DataContext = createContext<Data | null>(null)
 
-// 把一处改动的事件写到记录上，返回新的记录列表
-function applyEffect(records: RecordItem[], c: Change, d: Decision): RecordItem[] {
-  const text = d.edited ?? c.after
-  const touch = (r: RecordItem): RecordItem => ({ ...r, updated: "刚刚" })
-  switch (c.effect.type) {
-    case "setDetail":
-      return records.map((r) => (r.id === c.target ? touch({ ...r, detail: text }) : r))
-    case "setKeyPoint": {
-      const index = c.effect.index
-      return records.map((r) =>
-        r.id === c.target ? touch({ ...r, keyPoints: r.keyPoints.map((k, i) => (i === index ? { ...k, text } : k)) }) : r,
-      )
-    }
-    case "move": {
-      const parent = c.effect.parent
-      return records.map((r) => (r.id === c.target ? touch({ ...r, parent }) : r))
-    }
-    case "createRecord":
-      return [...records, c.effect.record]
-    case "choose":
-      return records
-  }
-}
-
 export function DataProvider({ children }: { children: ReactNode }) {
-  const [records, setRecords] = useState(RECORDS)
-  const [decisions, setDecisions] = useState<Record<string, Decision>>({})
-  const [notes, setNotes] = useState(NOTES)
-  const [folders, setFolders] = useState(FOLDERS)
-  // 接受前目标记录的样子，撤回时只恢复这一条（只追加的真实系统里，撤回是追加一条反向事件）
-  const before = useRef<Record<string, RecordItem | undefined>>({})
+  const [state, setState] = useState(EMPTY)
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const seq = useRef(0)
 
-  const d = useMemo(() => derive(records, RELATIONS), [records])
-
-  const decide = (id: string, decision: Decision | null) => {
-    const change = CHANGES.find((c) => c.id === id)
-    if (!change) return
-    if (decision?.state === "accepted") {
-      setRecords((rs) => {
-        before.current[id] = rs.find((r) => r.id === change.target)
-        return applyEffect(rs, change, decision)
-      })
-    } else if (!decision && id in before.current) {
-      const prev = before.current[id]
-      delete before.current[id]
-      setRecords((rs) =>
-        change.effect.type === "createRecord"
-          ? rs.filter((r) => r.id !== (change.effect as { record: RecordItem }).record.id)
-          : rs.map((r) => (prev && r.id === prev.id ? prev : r)),
-      )
+  const refresh = useCallback(async () => {
+    try {
+      const snapshot = await getJson<Snapshot>("/api/snapshot")
+      seq.current = snapshot.seq
+      setState(fromSnapshot(snapshot))
+      setLoaded(true)
+      setError(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "读取失败")
     }
-    setDecisions((prev) => {
-      const next = { ...prev }
-      if (decision) next[id] = decision
-      else delete next[id]
-      return next
-    })
-  }
+  }, [])
 
-  const value: Data = { records, d, decisions, decide, notes, setNotes, folders, setFolders, archive: ARCHIVE }
+  // 第一次取数；之后服务每写入一批事件推一条，攒 150 毫秒再重取一次
+  useEffect(() => {
+    void refresh()
+    let timer: number | undefined
+    const events = new EventSource("/api/events")
+    events.onmessage = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => void refresh(), 150)
+    }
+    events.onerror = () => setError("和 Info Spring 服务的连接断了，正在重连…")
+    events.onopen = () => {
+      setError(null)
+      void refresh()
+    }
+    return () => {
+      window.clearTimeout(timer)
+      events.close()
+    }
+  }, [refresh])
+
+  const d = useMemo(() => derive(state.records, state.relations), [state.records, state.relations])
+  const value: Data = { ...state, d, loaded, error, refresh }
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>
 }
 
@@ -91,12 +148,11 @@ export function useData() {
   return ctx
 }
 
-// 评审的派生状态：失效 = 依赖的改动被拒绝；已处理 = 有决定或已失效
+// 评审的派生状态：待处理 = 还能决定的；关键 = 涉及你的决定和含义变动里待处理的
 export function useReviewState() {
-  const { decisions } = useData()
-  const invalid = (id: string) => (CHANGES.find((c) => c.id === id)?.deps ?? []).some((dep) => decisions[dep]?.state === "rejected")
-  const done = (id: string) => !!decisions[id] || invalid(id)
-  const pending = CHANGES.filter((c) => !done(c.id))
-  const keyPending = pending.filter((c) => c.kind === "choice" || c.kind === "meaning")
-  return { invalid, done, pending, keyPending }
+  const { proposals } = useData()
+  const visible = proposals.filter((p) => p.status !== "已失效（被取代）")
+  const pending = visible.filter((p) => isOpenStatus(p.status))
+  const keyPending = pending.filter((p) => p.group === "涉及你的决定" || p.group === "含义变动")
+  return { visible, pending, keyPending }
 }

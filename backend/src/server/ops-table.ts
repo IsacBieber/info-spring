@@ -3,6 +3,7 @@ import { TOOL_INPUTS } from "./schemas";
 import type { OpHandler } from "./dispatch";
 import { createFolder, createNote, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
 import { note, path, prepare, read, search, trees } from "../ops/read";
+import { history, snapshot, sources } from "../ops/web";
 import { acceptGroup, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
 import { finish, go, next, start, status, submit } from "../ops/review";
 import { commit } from "../ops/write";
@@ -28,6 +29,10 @@ export const readOps: Readonly<Record<string, OpHandler>> = {
   /** 评审页看的：全部改动（含已处理的）和复核时间线。 */
   review_queue: (ctx) => ({ proposals: queue(ctx), timeline: timeline(ctx) }),
   timeline: (ctx) => ({ rows: timeline(ctx) }),
+  /** 网页：全库当前样子、一条记录的历史、一条记录引用的原文。 */
+  snapshot: (ctx) => snapshot(ctx),
+  history: (ctx, input) => history(ctx, { id: str(input["id"]) }),
+  sources: (ctx, input) => sources(ctx, { id: str(input["id"]) }),
 };
 
 export const agentOps: Readonly<Record<string, OpHandler>> = {
@@ -56,7 +61,8 @@ export const userOps: Readonly<Record<string, OpHandler>> = {
   folder_rename: (ctx, input) => renameFolder(ctx, str(input["folder_id"]), str(input["name"])),
   folder_move: (ctx, input) => moveFolder(ctx, str(input["folder_id"]), typeof input["parent_id"] === "string" ? input["parent_id"] : null),
   note_create: (ctx, input) => createNote(ctx, { folderId: str(input["folder_id"]), title: str(input["title"]) }),
-  note_save: (ctx, input) => saveNote(ctx, { noteId: str(input["note_id"]), baseRev: Number(input["base_rev"] ?? -1), blocks: Array.isArray(input["blocks"]) ? input["blocks"] : [] }),
+  note_save: (ctx, input) =>
+    saveNote(ctx, { noteId: str(input["note_id"]), baseRev: Number(input["base_rev"] ?? -1), blocks: Array.isArray(input["blocks"]) ? input["blocks"] : [], ...(typeof input["title"] === "string" ? { title: input["title"] } : {}) }),
   note_move: (ctx, input) => moveNote(ctx, str(input["note_id"]), str(input["folder_id"])),
   note_trash: (ctx, input) => trashNote(ctx, str(input["note_id"]), input["restore"] !== true),
   setting_get: (ctx, input) => ({ value: ctx.library.ledger.getSetting(str(input["key"])) }),

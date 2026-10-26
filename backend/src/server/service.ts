@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { Library } from "../engine/library";
 import type { Entry } from "../ops/context";
 import { dispatch, type Call, type DispatchResult } from "./dispatch";
+import { hasWeb, webFile } from "./web-files";
 
 export interface ServiceInfo {
   readonly pid: number;
@@ -67,7 +68,16 @@ const WEB_READS: Readonly<Record<string, (url: URL) => { op: string; input: Reco
   "/api/notes": () => ({ op: "note", input: {} }),
   "/api/queue": () => ({ op: "review_queue", input: {} }),
   "/api/timeline": () => ({ op: "timeline", input: {} }),
+  "/api/snapshot": () => ({ op: "snapshot", input: {} }),
+  "/api/history": (url) => ({ op: "history", input: { id: url.searchParams.get("id") ?? "" } }),
+  "/api/sources": (url) => ({ op: "sources", input: { id: url.searchParams.get("id") ?? "" } }),
 };
+
+/** 网页首页：把写操作要用的口令放进页面（只有本机、同源的页面拿得到）。 */
+async function indexPage(file: Blob, token: string): Promise<Response> {
+  const html = (await file.text()).replace("</head>", `<meta name="spring-token" content="${token}"></head>`);
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
 
 export function startService(library: Library, home: string, options: ServiceOptions = {}): RunningService {
   const existing = readServiceLock(home);
@@ -95,7 +105,16 @@ export function startService(library: Library, home: string, options: ServiceOpt
     let client: SseClient | null = null;
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        client = { push: (chunk) => controller.enqueue(encoder.encode(chunk)) };
+        const self: SseClient = {
+          push: (chunk) => {
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              clients.delete(self); // 浏览器已经关了这个连接
+            }
+          },
+        };
+        client = self;
         client.push(": connected\n\n");
         for (const event of library.readEvents(since)) client.push(`data: ${JSON.stringify({ seq: event.seq, type: event.type, at: event.at })}\n\n`);
         clients.add(client);
@@ -107,8 +126,14 @@ export function startService(library: Library, home: string, options: ServiceOpt
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" } });
   };
 
+  // 推送连接上没事件时每 20 秒发一行注释，免得浏览器或中间的代理当它断了
+  const heartbeat = setInterval(() => {
+    for (const client of clients) client.push(": ping\n\n");
+  }, 20_000);
+
   const server = Bun.serve({
     hostname: "127.0.0.1",
+    idleTimeout: 0, // 推送（SSE）是长连接，不能按默认的 10 秒空闲断开
     port: options.port ?? 0,
     fetch: async (request) => {
       const url = new URL(request.url);
@@ -134,9 +159,13 @@ export function startService(library: Library, home: string, options: ServiceOpt
         const result = run({ op: String(body.op ?? ""), input: (body.input as Record<string, unknown> | undefined) ?? {}, actor: "user", entry: "web" });
         return Response.json(result, { status: result.ok ? 200 : result.errors?.[0]?.code === "FORMAT_INVALID" && result.errors[0]?.at === "op" ? 403 : 200 });
       }
-      if (request.method === "GET" && !url.pathname.startsWith("/api") && options.webRoot !== undefined) {
-        const file = Bun.file(join(options.webRoot, url.pathname === "/" ? "index.html" : url.pathname));
-        if (await file.exists()) return new Response(file);
+      if (request.method === "GET" && !url.pathname.startsWith("/api") && hasWeb(options.webRoot)) {
+        const path = decodeURIComponent(url.pathname);
+        const file = path === "/" || path === "/index.html" ? null : await webFile(path, options.webRoot);
+        if (file !== null) return new Response(file, { headers: { "cache-control": "public, max-age=31536000, immutable" } });
+        // 其余路径都给首页（页面自己按地址里的 # 切换分区）
+        const index = await webFile("index.html", options.webRoot);
+        if (index !== null) return indexPage(index, token);
       }
       return Response.json({ ok: false, errors: [{ code: "NOT_FOUND", at: url.pathname, reason: "没有这个接口", next: null }] }, { status: 404 });
     },
@@ -151,6 +180,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
   return {
     info,
     stop: () => {
+      clearInterval(heartbeat);
       server.stop(true);
       clients.clear();
       rmSync(lockPath(home), { force: true });

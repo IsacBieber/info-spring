@@ -117,6 +117,12 @@ export function queue(ctx: OpContext): ProposalView[] {
   return ordered(loaded.proposals.map((proposal) => viewOf(ctx, loaded, proposal)));
 }
 
+/** 这处改动当前有效的决定（撤回过的不算）：网页显示“已接受 / 已拒绝”和撤回按钮要用。 */
+export function decisionOf(loaded: Queue, proposalId: string): { decision_id: string; decision: string; comment: string | null } | null {
+  const decision = loaded.decisions.get(proposalId);
+  return decision === undefined ? null : { decision_id: decision.id, decision: decision.decision, comment: decision.comment };
+}
+
 /** 你留过的评审意见（F9：新一轮复核开始时先交给 Agent）。 */
 export function comments(ctx: OpContext): Array<{ proposal_id: string; decision: string; comment: string; summary: string }> {
   const loaded = loadQueue(ctx.library.state);

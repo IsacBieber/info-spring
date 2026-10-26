@@ -11,9 +11,9 @@
  *   spring backup [路径] | export [路径]
  *   spring <操作> '<JSON>'       与 MCP 工具一一对应，输出 JSON
  *
- * 打包：bun build --compile backend/src/server/cli.ts --outfile dist/spring
+ * 打包：bun scripts/build.ts（先在 frontend 里 npm run build，网页会一起内嵌进去）
  */
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Library } from "../engine/library";
@@ -21,6 +21,7 @@ import { callService, ensureService } from "./client";
 import { McpConnection, startMcpServer } from "./mcp";
 import { startService } from "./service";
 import { SCENE_TEXT, type Scene } from "./tools";
+import { defaultWebRoot } from "./web-files";
 
 export function libraryHome(env: NodeJS.ProcessEnv = process.env): string {
   return env["SPRING_HOME"] ?? join(homedir(), "info-spring");
@@ -30,11 +31,6 @@ function emit(value: unknown): void {
   console.log(JSON.stringify(value));
 }
 
-function webRoot(): string | undefined {
-  const candidates = [process.env["SPRING_WEB_ROOT"], join(import.meta.dir, "../../../frontend/dist")];
-  return candidates.find((path): path is string => path !== undefined && existsSync(join(path, "index.html")));
-}
-
 export async function main(argv: readonly string[]): Promise<number> {
   const command = argv[0] ?? "";
   const home = libraryHome();
@@ -42,7 +38,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   switch (command) {
     case "serve": {
       const library = Library.open(join(home, "spring.db"));
-      const root = webRoot();
+      const root = defaultWebRoot();
       const service = startService(library, home, root === undefined ? {} : { webRoot: root });
       const stop = (): void => {
         service.stop();
@@ -60,7 +56,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     case "web": {
       const info = await ensureService(home);
-      emit({ ok: true, url: `http://127.0.0.1:${info.port}`, token: info.token });
+      emit({ ok: true, url: `http://127.0.0.1:${info.port}/` });
       return 0;
     }
     case "guide": {
@@ -100,8 +96,11 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
-  const code = await main(process.argv.slice(2));
+/** 作为程序运行（直接跑这个文件，或打包入口调用）。 */
+export async function run(argv: readonly string[]): Promise<void> {
+  const code = await main(argv);
   // mcp 会一直读 stdin，不在这里退；其余命令输出完就退（不等 HTTP 长连接自己断开）
-  if (process.argv[2] !== "mcp") process.exit(code);
+  if (argv[0] !== "mcp") process.exit(code);
 }
+
+if (import.meta.main) await run(process.argv.slice(2));

@@ -9,7 +9,7 @@ import { Focus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Section } from "@/components/Section"
 import { TrustDot } from "@/components/TrustDot"
-import { RELATIONS, type RecordItem } from "@/data/sample"
+import type { RecordItem } from "@/data/types"
 import { useSettings } from "@/state/settings"
 import { useData } from "@/state/data"
 import { useUi } from "@/state/ui"
@@ -58,7 +58,7 @@ export function GraphView() {
 }
 
 function GraphInner() {
-  const { d } = useData()
+  const { d, relations } = useData()
   const { currentRecord: current, openRecord: setCurrent, focus, setFocus, setLibraryView } = useUi()
   const { resolvedTheme: resolved } = useSettings()
   const onRead = (id: string) => {
@@ -87,11 +87,11 @@ function GraphInner() {
       const p = d.byId[id].parent
       if (p && inView.has(p)) out.push({ id: `t-${p}-${id}`, source: p, target: id, kind: "tree" })
     }
-    for (const x of RELATIONS) {
-      if (x.type !== "supersedes" && inView.has(x.from) && inView.has(x.to)) out.push({ id: `r-${x.from}-${x.to}`, source: x.from, target: x.to, kind: x.type })
+    for (const x of relations) {
+      if ((x.type === "supports" || x.type === "contradicts") && inView.has(x.from) && inView.has(x.to)) out.push({ id: `r-${x.from}-${x.to}`, source: x.from, target: x.to, kind: x.type })
     }
     return out
-  }, [ids, inView, d])
+  }, [ids, inView, d, relations])
 
   // 自动布局只依据归属关系，关联线叠加在上面，避免布局随筛选跳动
   useEffect(() => {

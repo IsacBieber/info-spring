@@ -1,6 +1,5 @@
 import { useState } from "react"
 import { MoreHorizontal, Plus } from "lucide-react"
-import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
@@ -38,8 +37,6 @@ export function NotesMain() {
                   ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
-              <DropdownMenuItem onClick={() => toast("历史版本将在接上后端后可用")}>历史版本</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => toast("导出将在接上后端后可用")}>导出 Markdown</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem className="text-destructive" onClick={remove}>移到回收站</DropdownMenuItem>
             </DropdownMenuContent>

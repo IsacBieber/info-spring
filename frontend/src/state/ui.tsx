@@ -33,7 +33,7 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
   const [page, setPage] = useState<PageId>(fromHash ?? pageIds[0])
   const [paneOpen, setPaneOpenMap] = useState<Partial<Record<PageId, boolean>>>({})
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [currentRecord, setCurrentRecord] = useState("ks-run1")
+  const [currentRecord, setCurrentRecord] = useState("")
   const [libraryView, setLibraryView] = useState<LibraryView>("tree")
   const [focus, setFocus] = useState<string | null>(null)
   const [currentNote, setCurrentNote] = useState<string | undefined>(undefined)

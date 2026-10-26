@@ -19,5 +19,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["shared/**/*.ts", "backend/**/*.ts"]
+  "include": ["shared/**/*.ts", "backend/**/*.ts", "scripts/**/*.ts"]
 }

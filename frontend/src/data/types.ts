@@ -1,0 +1,86 @@
+// 界面用的数据形状。全部由 state/data.tsx 从后端接口（/api/snapshot 等）转换而来。
+
+export type Trust = "ok" | "none" | "disputed"
+
+export type Cite = { sourceId: string; quote: string }
+
+export type KeyPoint = { id: string; text: string; cite?: Cite }
+
+export type RecordItem = {
+  id: string
+  parent: string | null
+  root?: boolean
+  title: string
+  purpose: string
+  state?: { goal: string; progress: string }
+  keyPoints: KeyPoint[]
+  detail: string
+  trust: Trust
+  decision?: boolean
+  supersededBy?: string
+  updated: string
+}
+
+export type Relation = { from: string; to: string; type: "supports" | "contradicts" | "supersedes" | "cites" | "related" }
+
+export type HistoryEntry = { at: string; what: string; by: string; note?: string }
+
+export type Note = { id: string; title: string; updated: string; folderId: string | null; blocks: unknown[]; rev: number }
+
+export type Folder = { id: string; name: string; parent: string | null }
+
+export type ArchiveEntry = { id: string; ok: boolean; titles: string[]; at: string; reason?: string; tries: number }
+
+export type Source = { id: string; kind: string; locator: string; text: string }
+
+// ---- 评审（后端 ops/queue.ts 的 ProposalView，原样使用） ----
+
+export type ReviewGroup = "涉及你的决定" | "含义变动" | "位置变动" | "文字润色"
+
+export type ProposalStatus = "待处理" | "已接受" | "已拒绝" | "已失效（被取代）" | "已失效（依赖被拒）" | "需重新检查" | "需先接受依赖"
+
+export type DiffPart = { kind: "same" | "add" | "del"; text: string }
+
+export type Proposal = {
+  proposal_id: string
+  run_id: string
+  target: string
+  target_title: string
+  kind: string
+  group: ReviewGroup
+  status: ProposalStatus
+  dependencies: string[]
+  seq: number
+  summary: string
+  reason: string
+  cites: { source_id: string; quote: string }[]
+  submitter: string
+  check: { kind: "文字润色" | "含义变动"; findings: string[]; diff: DiffPart[][] } | null
+  before: string | null
+  after: string | null
+  choice: { a: string; b: string } | null
+  decided: { decision_id: string; decision: string; comment: string | null } | null
+}
+
+export type ReviewRun = {
+  run_id: string
+  started_at: string
+  finished: boolean
+  checked: number
+  total: number
+  last_activity: string
+  proposals: number
+  pending: number
+}
+
+export type ReviewGroupInfo = { group: ReviewGroup; desc: string; key: boolean }
+
+// 按改动的性质分组，越靠前越关键（规则 G2）
+export const REVIEW_GROUPS: ReviewGroupInfo[] = [
+  { group: "涉及你的决定", desc: "碰到你明确做的决定或你亲手改过的内容，等你定。", key: true },
+  { group: "含义变动", desc: "内容的意思变了，确认改得对。", key: true },
+  { group: "位置变动", desc: "记录被移动或归进新分组，内容不变。", key: false },
+  { group: "文字润色", desc: "意思不变，只是说得更清楚；数字、否定词和条件已核对。", key: false },
+]
+
+export const isOpenStatus = (s: ProposalStatus) => s === "待处理" || s === "需先接受依赖"

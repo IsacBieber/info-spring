@@ -230,12 +230,9 @@ function compareGroup(oldText: string, newText: string): GroupComparison {
 export function compareFidelity(before: string, after: string, groups: readonly SentenceGroup[]): FidelityResult {
   const oldSentences = splitSentences(before);
   const newSentences = splitSentences(after);
-  const comparisons = groups.map((group) =>
-    compareGroup(
-      group.old.map((no) => oldSentences[no - 1] ?? "").join(""),
-      group.new.map((no) => newSentences[no - 1] ?? "").join(""),
-    ),
-  );
+  // 一组里的几句用句号连起来：切句时句末标点去掉了，直接相连会让“16.7%”和下一句的“这个”粘成“16.7%这”
+  const joined = (sentences: readonly string[], numbers: readonly number[]): string => numbers.map((no) => sentences[no - 1] ?? "").join("。");
+  const comparisons = groups.map((group) => compareGroup(joined(oldSentences, group.old), joined(newSentences, group.new)));
   // 整句删去或新增本身就是内容的增减：算含义变动
   const structural = groups.some((group) => group.old.length === 0 || group.new.length === 0);
   const findings = comparisons.flatMap((comparison) => comparison.findings);

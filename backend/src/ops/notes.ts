@@ -91,22 +91,29 @@ export function moveFolder(ctx: OpContext, folderId: string, parentId: string | 
   return write(ctx, { type: "folder_moved", actor: ctx.actor, at: ctx.at, payload: { folder_id: folderId, parent_id: parentId } }, folderId);
 }
 
+/** 文件夹编号为空串表示“未分类”。 */
+function folderExists(ctx: OpContext, folderId: string): boolean {
+  return folderId === UNFILED || ctx.library.state.folders.has(folderId);
+}
+
+export const UNFILED = "";
+
 export function createNote(ctx: OpContext, input: { folderId: string; title: string }): NoteResult {
-  if (!ctx.library.state.folders.has(input.folderId)) return fail("NOT_FOUND", "文件夹不存在");
+  if (!folderExists(ctx, input.folderId)) return fail("NOT_FOUND", "文件夹不存在");
   const id = `note${ctx.library.ledger.nextCounter("seq.note")}`;
   return write(ctx, { type: "note_created", actor: ctx.actor, at: ctx.at, payload: { note_id: id, folder_id: input.folderId, title: input.title } }, id);
 }
 
 /** 保存带“基于第几版”；两处同时改了同一篇，后保存的收到冲突提示，不静默覆盖（I4）。 */
-export function saveNote(ctx: OpContext, input: { noteId: string; baseRev: number; blocks: unknown[] }): NoteResult {
+export function saveNote(ctx: OpContext, input: { noteId: string; baseRev: number; blocks: unknown[]; title?: string }): NoteResult {
   const note = ctx.library.state.notes.get(input.noteId);
   if (note === undefined) return fail("NOT_FOUND", "笔记不存在");
   if (note.rev !== input.baseRev) return fail("STALE_READ", `笔记已被改过（当前第 ${note.rev} 版，你基于第 ${input.baseRev} 版）`);
-  return write(ctx, { type: "note_saved", actor: ctx.actor, at: ctx.at, payload: { note_id: input.noteId, base_rev: input.baseRev, blocks: input.blocks } }, input.noteId);
+  return write(ctx, { type: "note_saved", actor: ctx.actor, at: ctx.at, payload: { note_id: input.noteId, base_rev: input.baseRev, blocks: input.blocks, ...(input.title === undefined ? {} : { title: input.title }) } }, input.noteId);
 }
 
 export function moveNote(ctx: OpContext, noteId: string, folderId: string): NoteResult {
-  if (!ctx.library.state.notes.has(noteId) || !ctx.library.state.folders.has(folderId)) return fail("NOT_FOUND", "笔记或文件夹不存在");
+  if (!ctx.library.state.notes.has(noteId) || !folderExists(ctx, folderId)) return fail("NOT_FOUND", "笔记或文件夹不存在");
   return write(ctx, { type: "note_moved", actor: ctx.actor, at: ctx.at, payload: { note_id: noteId, folder_id: folderId } }, noteId);
 }
 

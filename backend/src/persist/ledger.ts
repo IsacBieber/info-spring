@@ -149,6 +149,48 @@ export class Ledger {
     }
   }
 
+  // ---- 网页显示用（只读；时间只供显示） --------------------------------------
+
+  /** 一批事件序号各自的时间。 */
+  timesOf(seqs: readonly number[]): Map<number, string> {
+    const rows = this.db.query("SELECT seq, ts FROM events WHERE seq IN (SELECT value FROM json_each(?))").all(JSON.stringify([...new Set(seqs)])) as Array<{ seq: number; ts: string }>;
+    return new Map(rows.map((row) => [row.seq, row.ts]));
+  }
+
+  /** 这些类型的事件里，payload[key] 的每个取值最后一次出现的时间（笔记的“更新时间”）。 */
+  lastTimesOf(key: string, types: readonly string[]): Map<string, string> {
+    const rows = this.db
+      .query(`SELECT json_extract(payload, '$.' || ?) AS id, MAX(ts) AS ts FROM events WHERE type IN (SELECT value FROM json_each(?)) AND seq NOT IN (SELECT seq FROM voided) GROUP BY id`)
+      .all(key, JSON.stringify(types)) as Array<{ id: string | null; ts: string }>;
+    return new Map(rows.flatMap((row) => (row.id === null ? [] : [[row.id, row.ts] as const])));
+  }
+
+  /** 最近几次 commit 调用（新的在前）。 */
+  recentCommits(limit: number): CallRecord[] {
+    const rows = this.db.query("SELECT * FROM calls WHERE op = 'commit' ORDER BY rowid DESC LIMIT ?").all(limit) as Array<Omit<CallRecord, "ok" | "at"> & { ok: number; ts: string }>;
+    return rows.map(({ ts, ok, ...rest }) => ({ ...rest, at: ts, ok: ok === 1 }));
+  }
+
+  /** 这些调用各自新建或改到的记录（按出现顺序，不重复）。 */
+  recordsWrittenBy(callIds: readonly string[]): Map<string, string[]> {
+    const rows = this.db
+      .query("SELECT call_id, rid FROM (SELECT call_id, seq, json_extract(payload, '$.record_id') AS rid FROM events WHERE call_id IN (SELECT value FROM json_each(?))) WHERE rid IS NOT NULL AND seq NOT IN (SELECT seq FROM voided) ORDER BY seq")
+      .all(JSON.stringify(callIds)) as Array<{ call_id: string; rid: string }>;
+    const result = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = result.get(row.call_id) ?? [];
+      if (!list.includes(row.rid)) list.push(row.rid);
+      result.set(row.call_id, list);
+    }
+    return result;
+  }
+
+  /** payload 里出现过这个编号的事件（按序；作废的不算）。调用方再按字段确认。 */
+  eventsMentioning(id: string): StoredEvent[] {
+    const rows = this.db.query("SELECT * FROM events WHERE instr(payload, ?) > 0 AND seq NOT IN (SELECT seq FROM voided) ORDER BY seq").all(JSON.stringify(id)) as EventRow[];
+    return rows.map(toStored);
+  }
+
   readSources(): StoredSource[] {
     return this.db.query("SELECT source_id, kind, locator, text, previous_source_id FROM sources ORDER BY source_id").all() as StoredSource[];
   }

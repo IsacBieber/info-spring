@@ -3,15 +3,38 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Section } from "@/components/Section"
 import { TRUST_LABEL, TrustDot } from "@/components/TrustDot"
-import { HISTORY, type RecordItem } from "@/data/sample"
-import { useData } from "@/state/data"
+import type { HistoryEntry, RecordItem, Source } from "@/data/types"
+import { getJson } from "@/lib/api"
+import { shortTime, useData } from "@/state/data"
 import { useUi } from "@/state/ui"
 import { ExpandButton } from "@/components/PaneButtons"
 
 export function Reader() {
-  const { d } = useData()
+  const { d, loaded } = useData()
   const { currentRecord: id, openRecord: open } = useUi()
   const r = d.byId[id]
+  const first = d.roots.map((root) => d.readingPath(root)[0]).find(Boolean) ?? d.orphans[0]
+
+  // 还没选记录（或选的记录不在了）：打开第一棵树的第一篇
+  useEffect(() => {
+    if (!r && first) open(first)
+  }, [r, first, open])
+
+  if (!r) {
+    return (
+      <div className="mx-auto max-w-[760px] px-4 py-10 md:px-8">
+        <ExpandButton />
+        <p className="mt-4 text-muted-foreground">{loaded ? "库里还没有记录。在 Agent 的对话里讨论出结论后，让它存进 Info Spring，就会出现在这里。" : "正在读取……"}</p>
+      </div>
+    )
+  }
+  return <RecordReader r={r} />
+}
+
+function RecordReader({ r }: { r: RecordItem }) {
+  const { d } = useData()
+  const { openRecord: open } = useUi()
+  const id = r.id
   const top = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState("content")
   const [cite, setCite] = useState<string | null>(null)
@@ -31,7 +54,7 @@ export function Reader() {
   const path = d.byId[root]?.root ? d.readingPath(root) : [id]
   const pos = path.indexOf(id)
   const rel = d.relationsOf(id)
-  const relCount = rel.supportedBy.length + rel.supports.length + rel.contradicts.length + rel.replaces.length + rel.replacedBy.length
+  const relCount = Object.values(rel).reduce((n, ids) => n + ids.length, 0)
 
   return (
     <div ref={top}>
@@ -88,7 +111,7 @@ export function Reader() {
                       <span className="mt-2 size-1.5 shrink-0 rounded-sm bg-primary" />
                       <span className="flex-1">{k.text}</span>
                       {k.cite && (
-                        <Button variant="ghost" size="sm" className="h-7 px-2 text-meta text-muted-foreground" onClick={() => { setCite(k.cite!); setTab("original") }}>
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-meta text-muted-foreground" onClick={() => { setCite(k.id); setTab("original") }}>
                           出处
                         </Button>
                       )}
@@ -99,14 +122,14 @@ export function Reader() {
             )}
             {r.detail && (
               <Section title="详细内容" bodyClassName="px-4 py-3">
-                <p>{r.detail}</p>
+                <p className="whitespace-pre-wrap">{r.detail}</p>
               </Section>
             )}
           </TabsContent>
 
           <TabsContent value="original" className="mt-4">
             <Section title="原始记录" aside="永不修改" bodyClassName="px-4 py-3">
-              <Original r={r} focus={cite} />
+              {tab === "original" && <Original r={r} focus={cite} />}
             </Section>
           </TabsContent>
 
@@ -121,22 +144,13 @@ export function Reader() {
             <RelList title="与它矛盾的记录" ids={rel.contradicts} open={open} />
             <RelList title="它取代的旧记录" ids={rel.replaces} open={open} />
             <RelList title="取代它的新记录" ids={rel.replacedBy} open={open} />
+            <RelList title="它引用的记录" ids={rel.cites} open={open} />
+            <RelList title="引用它的记录" ids={rel.citedBy} open={open} />
+            <RelList title="相关的记录" ids={rel.related} open={open} />
           </TabsContent>
 
           <TabsContent value="history" className="mt-4">
-            <Section title="历史">
-              <ol className="divide-y">
-                {(HISTORY[id] ?? [{ at: r.updated, what: "新建", by: "Agent" }]).map((h, i) => (
-                  <li key={i} className="flex gap-4 px-4 py-3">
-                    <time className="w-24 shrink-0 font-mono text-meta text-muted-foreground tabular-nums">{h.at}</time>
-                    <div>
-                      <div>{h.what} · <span className="text-muted-foreground">{h.by}</span></div>
-                      {h.note && <div className="text-body">{h.note}</div>}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </Section>
+            {tab === "history" && <History id={id} />}
           </TabsContent>
         </Tabs>
         </article>
@@ -196,6 +210,7 @@ function RootState({ r, first, open }: { r: RecordItem; first?: string; open: (i
 
 function RelList({ title, ids, open }: { title: string; ids: string[]; open: (id: string) => void }) {
   const { d } = useData()
+  ids = ids.filter((x) => d.byId[x])
   if (!ids.length) return null
   return (
     <Section title={title}>
@@ -214,30 +229,87 @@ function RelList({ title, ids, open }: { title: string; ids: string[]; open: (id
   )
 }
 
-// 把原始记录里被关键结论引用的片段高亮出来
+// 这条记录的历史：从服务取（谁在什么时候做了什么）
+function History({ id }: { id: string }) {
+  const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
+  const { records } = useData()
+  useEffect(() => {
+    let live = true
+    getJson<{ entries: { at: string; what: string; by: string; note: string | null }[] }>(`/api/history?id=${encodeURIComponent(id)}`)
+      .then((res) => live && setEntries(res.entries.map((e) => ({ at: shortTime(e.at), what: e.what, by: e.by, note: e.note ?? undefined }))))
+      .catch(() => live && setEntries([]))
+    return () => {
+      live = false
+    }
+  }, [id, records])
+  return (
+    <Section title="历史">
+      {entries === null ? (
+        <p className="px-4 py-3 text-muted-foreground">正在读取……</p>
+      ) : (
+        <ol className="divide-y">
+          {entries.map((h, i) => (
+            <li key={i} className="flex gap-4 px-4 py-3">
+              <time className="w-24 shrink-0 font-mono text-meta text-muted-foreground tabular-nums">{h.at}</time>
+              <div>
+                <div>{h.what} · <span className="text-muted-foreground">{h.by}</span></div>
+                {h.note && <div className="text-body">{h.note}</div>}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Section>
+  )
+}
+
+// 原始记录：这条记录引用的原文全文，被关键结论引用的片段高亮
 function Original({ r, focus }: { r: RecordItem; focus: string | null }) {
-  if (!r.original) return <p>这条记录是在讨论中直接写下的，没有单独的原始记录。</p>
-  const parts = r.original.split(/\[\[(\w+)\]\]/)
+  const [sources, setSources] = useState<Source[] | null>(null)
+  useEffect(() => {
+    let live = true
+    getJson<{ sources: { source_id: string; kind: string; locator: string; text: string }[] }>(`/api/sources?id=${encodeURIComponent(r.id)}`)
+      .then((res) => live && setSources(res.sources.map((x) => ({ id: x.source_id, kind: x.kind, locator: x.locator, text: x.text }))))
+      .catch(() => live && setSources([]))
+    return () => {
+      live = false
+    }
+  }, [r.id])
+  if (sources === null) return <p className="text-muted-foreground">正在读取……</p>
+  if (sources.length === 0) return <p>这条记录是在讨论中直接写下的，没有单独的原始记录。</p>
+  return (
+    <div className="space-y-5">
+      {sources.map((source) => (
+        <div key={source.id}>
+          {sources.length > 1 || source.locator ? <div className="mb-1 text-meta text-muted-foreground">{[source.kind, source.locator].filter(Boolean).join(" · ")}</div> : null}
+          <Highlighted text={source.text} cites={r.keyPoints.flatMap((k) => (k.cite && k.cite.sourceId === source.id ? [{ key: k.id, quote: k.cite.quote }] : []))} focus={focus} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Highlighted({ text, cites, focus }: { text: string; cites: { key: string; quote: string }[]; focus: string | null }) {
+  // 找出每段引文在原文里的位置，按位置排好、去掉重叠的，再切开
+  const spans = cites
+    .map((c) => ({ ...c, at: text.indexOf(c.quote) }))
+    .filter((c) => c.at >= 0 && c.quote.length > 0)
+    .sort((a, b) => a.at - b.at)
   const nodes: ReactNode[] = []
-  let buf = ""
-  for (let i = 0; i < parts.length; i++) {
-    if (i % 2 === 0) {
-      buf += parts[i]
-      continue
-    }
-    const key = parts[i]
-    const quote = r.cites?.[key]
-    const at = quote ? buf.lastIndexOf(quote) : -1
-    if (quote && at >= 0) {
-      nodes.push(buf.slice(0, at))
-      nodes.push(
-        <mark key={key} id={"cite-" + key} className={`rounded bg-quote px-0.5 text-inherit ${focus === key ? "ring-2 ring-warning" : ""}`}>
-          {quote}
-        </mark>,
-      )
-      buf = buf.slice(at + quote.length)
-    }
+  let cursor = 0
+  for (const c of spans) {
+    if (c.at < cursor) continue
+    nodes.push(text.slice(cursor, c.at))
+    nodes.push(
+      <mark key={c.key} id={"cite-" + c.key} className={`rounded bg-quote px-0.5 text-inherit ${focus === c.key ? "ring-2 ring-warning" : ""}`}>
+        {c.quote}
+      </mark>,
+    )
+    cursor = c.at + c.quote.length
   }
-  nodes.push(buf)
+  nodes.push(text.slice(cursor))
+  useEffect(() => {
+    if (focus) document.getElementById("cite-" + focus)?.scrollIntoView({ block: "center", behavior: "smooth" })
+  }, [focus])
   return <div className="whitespace-pre-wrap leading-[1.85]">{nodes}</div>
 }
