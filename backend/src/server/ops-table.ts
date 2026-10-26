@@ -1,7 +1,7 @@
 /** 操作名 → 实现。参数格式见 schemas.ts（MCP 工具用同一份）。 */
 import { TOOL_INPUTS } from "./schemas";
 import type { OpHandler } from "./dispatch";
-import { createFolder, createNote, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
+import { createFolder, createNote, deleteFolder, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
 import { note, path, prepare, read, search, trees } from "../ops/read";
 import { history, snapshot, sources } from "../ops/web";
 import { acceptGroup, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
@@ -59,6 +59,7 @@ export const userOps: Readonly<Record<string, OpHandler>> = {
   undo: (ctx, input) => undo(ctx, str(input["decision_id"]), input["confirm"] as number[] | undefined),
   folder_create: (ctx, input) => createFolder(ctx, { name: str(input["name"]), parentId: typeof input["parent_id"] === "string" ? input["parent_id"] : null }),
   folder_rename: (ctx, input) => renameFolder(ctx, str(input["folder_id"]), str(input["name"])),
+  folder_delete: (ctx, input) => deleteFolder(ctx, str(input["folder_id"])),
   folder_move: (ctx, input) => moveFolder(ctx, str(input["folder_id"]), typeof input["parent_id"] === "string" ? input["parent_id"] : null),
   note_create: (ctx, input) => createNote(ctx, { folderId: str(input["folder_id"]), title: str(input["title"]) }),
   note_save: (ctx, input) =>

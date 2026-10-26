@@ -20,6 +20,9 @@ type Ui = {
   setFocus: (id: string | null) => void
   currentNote: string | undefined
   setCurrentNote: (id: string | undefined) => void
+  /** 笔记页选中的文件夹：新建笔记、新建文件夹放到这里；null 是最上级。 */
+  noteFolder: string | null
+  setNoteFolder: (id: string | null) => void
 }
 
 const UiContext = createContext<Ui | null>(null)
@@ -37,6 +40,7 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
   const [libraryView, setLibraryView] = useState<LibraryView>("tree")
   const [focus, setFocus] = useState<string | null>(null)
   const [currentNote, setCurrentNote] = useState<string | undefined>(undefined)
+  const [noteFolder, setNoteFolder] = useState<string | null>(null)
 
   const go = (p: PageId, recordId?: string) => {
     setPage(p)
@@ -66,6 +70,8 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
       setCurrentNote(id)
       setDrawerOpen(false)
     },
+    noteFolder,
+    setNoteFolder,
   }
   return <UiContext.Provider value={value}>{children}</UiContext.Provider>
 }

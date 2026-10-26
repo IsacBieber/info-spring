@@ -96,6 +96,7 @@ export const EVENT_SCHEMAS = {
   folder_created: z.looseObject({ folder_id: z.string(), name: z.string(), parent_id: z.string().nullable() }),
   folder_renamed: z.looseObject({ folder_id: z.string(), name: z.string() }),
   folder_moved: z.looseObject({ folder_id: z.string(), parent_id: z.string().nullable() }),
+  folder_deleted: z.looseObject({ folder_id: z.string() }),
   note_trashed: z.looseObject({ note_id: z.string() }),
   note_restored: z.looseObject({ note_id: z.string() }),
 } as const satisfies Record<EventType, z.ZodType>;

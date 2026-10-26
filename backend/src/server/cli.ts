@@ -40,8 +40,10 @@ function say(ok: boolean, human: string, value: unknown, json: boolean): number 
   return ok ? 0 : 1;
 }
 
-export async function main(argv: readonly string[]): Promise<number> {
-  const json = argv.includes("--json");
+export async function main(rawArgv: readonly string[]): Promise<number> {
+  // --json 是输出方式，不是参数：拿掉再解析，否则 `spring commit '{...}' --json` 会被当成坏 JSON
+  const json = rawArgv.includes("--json");
+  const argv = rawArgv.filter((arg) => arg !== "--json");
   const command = argv[0] ?? "";
   const home = libraryHome();
   mkdirSync(home, { recursive: true });

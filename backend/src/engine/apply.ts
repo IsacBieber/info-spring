@@ -453,6 +453,15 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       if (folder !== undefined) folder.parent = event.payload.parent_id;
       break;
     }
+    case "folder_deleted": {
+      // 里面的东西不跟着消失：子文件夹和笔记都上移到它的上一级（顶层的笔记就是“未分类”）
+      const folder = state.folders.get(event.payload.folder_id);
+      if (folder === undefined) break;
+      for (const child of state.folders.values()) if (child.parent === folder.id) child.parent = folder.parent;
+      for (const note of state.notes.values()) if (note.folder === folder.id) note.folder = folder.parent ?? "";
+      state.folders.delete(folder.id);
+      break;
+    }
     case "note_created":
       state.notes.set(event.payload.note_id, { id: event.payload.note_id, folder: event.payload.folder_id, title: event.payload.title, blocks: [], rev: 0, trashed: false });
       break;

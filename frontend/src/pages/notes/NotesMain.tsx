@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 import { NoteEditor } from "@/pages/notes/NoteEditor"
 import { IconButton, Toolbar, type Ed } from "@/pages/notes/Toolbar"
 import { Welcome } from "@/pages/notes/Welcome"
-import { folderLabel, useNotes } from "@/pages/notes/useNotes"
+import { folderLabel, folderPath, useNotes } from "@/pages/notes/useNotes"
 
 // 笔记页的内容区：顶部一行格式按钮和更多操作，下面是纸面；没有打开笔记时显示启动页
 export function NotesMain() {
@@ -31,7 +31,7 @@ export function NotesMain() {
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>移动到文件夹</DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>
-                  <DropdownMenuItem onClick={() => moveTo(null)}>未分类</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => moveTo(null)}>最上级</DropdownMenuItem>
                   {folders.map((f) => (
                     <DropdownMenuItem key={f.id} onClick={() => moveTo(f.id)}>{folderLabel(folders, f.id)}</DropdownMenuItem>
                   ))}
@@ -42,14 +42,15 @@ export function NotesMain() {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <IconButton label="新建笔记" onClick={() => create(note?.folderId ?? null)}><Plus className="size-4" /></IconButton>
+        <IconButton label="新建笔记" onClick={() => void create()}><Plus className="size-4" /></IconButton>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      {/* 只竖向滚：调宽度的把手伸出纸面边缘，横向滚动条会把底栏顶高，和目录栏底线错开 */}
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {note ? (
-          <NoteEditor key={note.id} id={note.id} path={folderLabel(folders, note.folderId).split(" / ")} onReady={setEditor} />
+          <NoteEditor key={note.id} id={note.id} path={folderPath(folders, note.folderId).map((f) => f.name)} onReady={setEditor} />
         ) : (
-          <Welcome onNew={() => create(null)} />
+          <Welcome onNew={() => void create()} />
         )}
       </div>
     </div>

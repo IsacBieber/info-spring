@@ -219,7 +219,12 @@ export interface NoteRestoredPayload {
   readonly note_id: string;
 }
 
-/** 事件类型 → payload 的对照（事件与派生值 2.2–2.4，共 23 种）。 */
+/** 删文件夹：里面的笔记和子文件夹上移一级（不随文件夹消失）。 */
+export interface FolderDeletedPayload {
+  readonly folder_id: string;
+}
+
+/** 事件类型 → payload 的对照（事件与派生值 2.2–2.4 的 23 种，加删文件夹，共 24 种）。 */
 export interface EventPayloads {
   source_captured: SourceCapturedPayload;
   record_created: RecordCreatedPayload;
@@ -242,6 +247,7 @@ export interface EventPayloads {
   folder_created: FolderCreatedPayload;
   folder_renamed: FolderRenamedPayload;
   folder_moved: FolderMovedPayload;
+  folder_deleted: FolderDeletedPayload;
   note_trashed: NoteTrashedPayload;
   note_restored: NoteRestoredPayload;
 }
@@ -295,7 +301,7 @@ export const RECORD_EVENT_TYPES = [
   "judgment_recorded",
 ] as const satisfies readonly EventType[];
 
-/** 全部 23 种事件类型（事件与派生值 2.2–2.4）。 */
+/** 全部 24 种事件类型（事件与派生值 2.2–2.4，加删文件夹）。 */
 export const ALL_EVENT_TYPES = [
   ...RECORD_EVENT_TYPES,
   "run_started",
@@ -308,6 +314,7 @@ export const ALL_EVENT_TYPES = [
   "folder_created",
   "folder_renamed",
   "folder_moved",
+  "folder_deleted",
   "note_trashed",
   "note_restored",
 ] as const satisfies readonly EventType[];

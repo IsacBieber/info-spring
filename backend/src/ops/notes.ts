@@ -98,6 +98,12 @@ function folderExists(ctx: OpContext, folderId: string): boolean {
 
 export const UNFILED = "";
 
+/** 删文件夹：里面的笔记和子文件夹上移一级，什么都不会丢。 */
+export function deleteFolder(ctx: OpContext, folderId: string): NoteResult {
+  if (!ctx.library.state.folders.has(folderId)) return fail("NOT_FOUND", "文件夹不存在");
+  return write(ctx, { type: "folder_deleted", actor: ctx.actor, at: ctx.at, payload: { folder_id: folderId } }, folderId);
+}
+
 export function createNote(ctx: OpContext, input: { folderId: string; title: string }): NoteResult {
   if (!folderExists(ctx, input.folderId)) return fail("NOT_FOUND", "文件夹不存在");
   const id = `note${ctx.library.ledger.nextCounter("seq.note")}`;

@@ -8,6 +8,7 @@ import { getJson } from "@/lib/api"
 import { shortTime, useData } from "@/state/data"
 import { useUi } from "@/state/ui"
 import { ExpandButton } from "@/components/PaneButtons"
+import { Markdown } from "@/components/Markdown"
 
 export function Reader() {
   const { d, loaded } = useData()
@@ -34,6 +35,7 @@ export function Reader() {
 function RecordReader({ r }: { r: RecordItem }) {
   const { d } = useData()
   const { openRecord: open } = useUi()
+  const titleOf = (x: string) => d.byId[x]?.title
   const id = r.id
   const top = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState("content")
@@ -109,7 +111,7 @@ function RecordReader({ r }: { r: RecordItem }) {
                   {r.keyPoints.map((k, i) => (
                     <li key={i} className="flex items-baseline gap-3 px-4 py-2.5">
                       <span className="mt-2 size-1.5 shrink-0 rounded-sm bg-primary" />
-                      <span className="flex-1">{k.text}</span>
+                      <Markdown text={k.text} inline className="min-w-0 flex-1" titleOf={titleOf} onOpenRecord={open} />
                       {k.cite && (
                         <Button variant="ghost" size="sm" className="h-7 px-2 text-meta text-muted-foreground" onClick={() => { setCite(k.id); setTab("original") }}>
                           出处
@@ -122,7 +124,7 @@ function RecordReader({ r }: { r: RecordItem }) {
             )}
             {r.detail && (
               <Section title="详细内容" bodyClassName="px-4 py-3">
-                <p className="whitespace-pre-wrap">{r.detail}</p>
+                <Markdown text={r.detail} titleOf={titleOf} onOpenRecord={open} />
               </Section>
             )}
           </TabsContent>
@@ -193,15 +195,17 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 function RootState({ r, first, open }: { r: RecordItem; first?: string; open: (id: string) => void }) {
+  const { d } = useData()
+  const titleOf = (x: string) => d.byId[x]?.title
   return (
     <Section title="现状" bodyClassName="space-y-3 px-4 py-3">
       <div>
         <div className="text-meta text-muted-foreground">目标</div>
-        <p>{r.state!.goal}</p>
+        <Markdown text={r.state!.goal} titleOf={titleOf} onOpenRecord={open} />
       </div>
       <div>
         <div className="text-meta text-muted-foreground">进展</div>
-        <p>{r.state!.progress}</p>
+        <Markdown text={r.state!.progress} titleOf={titleOf} onOpenRecord={open} />
       </div>
       {first && <Button onClick={() => open(first)}>从第一篇开始读</Button>}
     </Section>

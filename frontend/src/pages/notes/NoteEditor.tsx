@@ -93,7 +93,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         <WidthHandle side="left" width={width} />
         <WidthHandle side="right" width={width} />
         <div className="px-[54px]">
-          <div className="h-5 text-meta text-muted-foreground">{path.length ? path.join(" / ") : "未分类"}</div>
+          <div className="h-5 text-meta text-muted-foreground">{path.length ? path.join(" / ") : "最上级"}</div>
           <input
             id="note-title"
             value={title}
@@ -117,7 +117,8 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         </div>
         {chars === 0 && <p className="px-[54px] text-muted-foreground">直接写，或粘贴文字和图片。</p>}
       </div>
-      <footer className={cn("flex justify-center gap-3 px-4 text-meta text-muted-foreground", FOOT)}>
+      {/* 贴在底部：笔记再长，底栏也和目录栏的底栏对齐 */}
+      <footer className={cn("sticky bottom-0 flex justify-center gap-3 bg-card px-4 text-meta text-muted-foreground", FOOT)}>
         <span className="tabular-nums">{chars} 字</span>
         <span className={cn(status === "conflict" && "text-destructive")}>
           {status === "saved" ? "已保存" : status === "saving" ? "正在保存…" : "没保存：这篇笔记在别处改过，刷新页面看最新版本"}

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFolder, createNote, saveNote } from "../../src/ops/notes";
+import { createFolder, createNote, deleteFolder, saveNote } from "../../src/ops/notes";
 import { history, snapshot, sources } from "../../src/ops/web";
 import { commit } from "../../src/ops/write";
 import { startService } from "../../src/server/service";
@@ -62,6 +62,35 @@ describe("网页取数", () => {
       expect(notes.find((item) => item.id === note.id)).toMatchObject({ title: "会议记录", folder_id: folder.id, rev: 1 });
       expect(notes.find((item) => item.title === "随手记")?.folder_id).toBe("");
       expect(createNote(user, { folderId: "nope", title: "x" }).ok).toBe(false);
+      expect(store.verify().ok).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("删文件夹", () => {
+  test("里面的笔记和子文件夹上移一级，不会丢；重放结果一致", () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      const user = asUser(store, AT);
+      const ok = <T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> => {
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result as Extract<T, { ok: true }>;
+      };
+      const top = ok(createFolder(user, { name: "工作", parentId: null })).id;
+      const mid = ok(createFolder(user, { name: "项目", parentId: top })).id;
+      const leaf = ok(createFolder(user, { name: "子项", parentId: mid })).id;
+      const note = ok(createNote(user, { folderId: mid, title: "会议" })).id;
+      const topNote = ok(createNote(user, { folderId: top, title: "顶层的" })).id;
+      ok(deleteFolder(user, mid));
+      expect(store.state.folders.has(mid)).toBe(false);
+      expect(store.state.folders.get(leaf)?.parent).toBe(top);
+      expect(store.state.notes.get(note)?.folder).toBe(top);
+      ok(deleteFolder(user, top));
+      expect(store.state.folders.get(leaf)?.parent).toBeNull();
+      expect(store.state.notes.get(topNote)?.folder).toBe("");
+      expect(deleteFolder(user, "nope").ok).toBe(false);
       expect(store.verify().ok).toBe(true);
     } finally {
       cleanup();
