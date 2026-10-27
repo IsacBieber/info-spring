@@ -77,8 +77,6 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   const [chars, setChars] = useState(() => countChars(editor.document))
   // 双击正文里的图片：盖一层看大图（点任意处或按 Esc 关掉）
   const [preview, setPreview] = useState<string | null>(null)
-  // 大图默认“适应窗口”，点一下图片切成 100% 看细节，再点回适应
-  const [zoomFull, setZoomFull] = useState(false)
 
   useEffect(() => {
     onReady(editor as unknown as Ed)
@@ -86,13 +84,10 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   useEffect(() => {
     if (!preview) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPreview(null)
-        setZoomFull(false)
-      }
+      if (e.key === "Escape") setPreview(null)
     }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
   }, [preview])
   // 关掉这篇（换笔记、离开页面）时，没保存的立刻存
   useEffect(
@@ -176,31 +171,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         </span>
         <span>自动保存到本地知识库</span>
       </footer>
-      {preview && (
-        <div
-          className="fixed inset-0 z-[1100] flex flex-col items-center justify-center gap-3 bg-black/75 p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-label="查看大图"
-          onClick={() => {
-            setPreview(null)
-            setZoomFull(false)
-          }}
-        >
-          <div className="max-h-[88vh] max-w-[92vw] overflow-auto" onClick={(e) => e.stopPropagation()}>
-            <img
-              src={preview}
-              alt=""
-              className={cn(
-                "rounded-lg bg-card shadow-2xl",
-                zoomFull ? "max-w-none cursor-zoom-out" : "max-h-[88vh] max-w-[92vw] cursor-zoom-in object-contain",
-              )}
-              onClick={() => setZoomFull((z) => !z)}
-            />
-          </div>
-          <p className="text-meta text-white/70">点图片切换 100% 原尺寸 · 点空白处或按 Esc 关闭</p>
-        </div>
-      )}
+      {preview && <ImageViewer src={preview} onClose={() => setPreview(null)} />}
     </div>
   )
 }
@@ -247,6 +218,102 @@ function WidthHandle({ side, width }: { side: "left" | "right"; width: ReturnTyp
       {/* 平时是一条很淡的竖线，鼠标移上去变清楚；中间的小握把提示这里可以横向拖 */}
       <div className="mx-auto h-full w-px bg-border/40 transition-colors group-hover:bg-border/80 group-active:bg-primary/50" />
       <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-border/60 transition-colors group-hover:bg-primary/40" />
+    </div>
+  )
+}
+
+/** 笔记图片的大图查看：滚轮缩放（对着光标）、拖动平移、双击复位，Esc 或点空白关闭。 */
+function ImageViewer({ src, onClose }: { src: string; onClose: () => void }) {
+  const boxRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
+  const fit = useRef(1)
+  const [scale, setScale] = useState(1)
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
+  const [pos, setPos] = useState({ x: 0, y: 0 })
+  const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null)
+
+  const fitToWindow = () => {
+    const img = imgRef.current
+    if (!img || img.naturalWidth === 0) return
+    const s = Math.min((window.innerWidth * 0.92) / img.naturalWidth, (window.innerHeight * 0.86) / img.naturalHeight, 1)
+    fit.current = s
+    setScale(s)
+    setPos({ x: 0, y: 0 })
+  }
+
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const old = scaleRef.current
+      const next = Math.min(8, Math.max(fit.current * 0.4, old * (e.deltaY > 0 ? 0.9 : 1.1)))
+      const cx = e.clientX - window.innerWidth / 2
+      const cy = e.clientY - window.innerHeight / 2
+      const k = next / old
+      setPos((p) => ({ x: cx - (cx - p.x) * k, y: cy - (cy - p.y) * k }))
+      setScale(next)
+    }
+    box.addEventListener("wheel", onWheel, { passive: false })
+    const onResize = () => fitToWindow()
+    window.addEventListener("resize", onResize)
+    return () => {
+      box.removeEventListener("wheel", onWheel)
+      window.removeEventListener("resize", onResize)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose()
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [onClose])
+
+  return (
+    <div
+      ref={boxRef}
+      className="fixed inset-0 z-[1100] overflow-hidden bg-black/75"
+      role="dialog"
+      aria-modal="true"
+      aria-label="查看大图"
+      onClick={onClose}
+    >
+      <div className="absolute inset-0 flex items-center justify-center p-6">
+      <img
+        ref={imgRef}
+        src={src}
+        alt=""
+        draggable={false}
+        onLoad={fitToWindow}
+        onDragStart={(e) => e.preventDefault()}
+        style={{ transform: `translate(${pos.x}px, ${pos.y}px) scale(${scale})` }}
+        className="max-w-none cursor-grab rounded-lg bg-card shadow-2xl active:cursor-grabbing"
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          fitToWindow()
+        }}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          drag.current = { x: e.clientX, y: e.clientY, px: pos.x, py: pos.y }
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current
+          if (d === null) return
+          setPos({ x: d.px + (e.clientX - d.x), y: d.py + (e.clientY - d.y) })
+        }}
+        onPointerUp={() => {
+          drag.current = null
+        }}
+        onPointerCancel={() => {
+          drag.current = null
+        }}
+      />
+      </div>
+      <p className="pointer-events-none absolute inset-x-0 bottom-4 text-center text-meta text-white/70">滚轮缩放 · 拖动平移 · 双击复位 · Esc 或点空白关闭</p>
     </div>
   )
 }
