@@ -25,7 +25,7 @@ REPLACEMENTS = [
     # 3) 前提第 2 条
     (
         "2. 仓库是私有的，安装的那台电脑要装了 `gh` 并已登录（`gh auth login`），才能下载 Releases。没有 `gh` 时会退回到用 SSH 拉源码自己编译，那样要配好 SSH 密钥，还要有 Node.js 22 以上（编网页用）。",
-        "2. 仓库在 CodeHub 上：克隆要本机 CodeHub 账号或访问令牌；编译要 Node.js 22 以上（编网页用）。",
+        "2. 克隆要本机账号或访问令牌；编译要 Node.js 22 以上（编网页用）。",
     ),
     # 4) 贴进 Agent 的仓库地址
     (
@@ -47,7 +47,7 @@ REPLACEMENTS = [
         """第 2 步：取得程序（从源码编译）
 - 本仓库没有 Releases，不走下载，直接从源码编译。
   - git clone https://codehub-y.huawei.com/h30085625/info-spring.git ~/info-spring-app/src（已有就 git pull）。
-    要本机 CodeHub 账号或访问令牌；报 401/403 是凭证问题，不是仓库不存在。""",
+    要本机账号或访问令牌（仓库的访问凭证）；报 401/403 是凭证问题，不是仓库不存在。""",
     ),
 ]
 
