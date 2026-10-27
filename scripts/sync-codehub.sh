@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把 main 同步到公司 CodeHub 仓库，并把 docs/安装提示词.md 渲染成「只写公司仓库」的版本。
+# 把 main 同步到 CodeHub 仓库，并把 docs/安装提示词.md 渲染成「只写 CodeHub 仓库」的版本。
 #
 # 两个仓库除这一个文件外内容完全一致；这个文件按仓库渲染：
 #   GitHub 仓库：只写 GitHub 地址（仓库里提交的就是这一版）
@@ -30,18 +30,18 @@ protect()   { curl -sk --max-time 20 -X POST -H "PRIVATE-TOKEN: $TOKEN" -H "Cont
 
 say "推共享提交到 CodeHub"
 unprotect
-# 公司仓库 main 上会多一个“本地渲染”提交（派生提交），所以这里必须强推覆盖它；
+# CodeHub 仓库 main 上会多一个“本地渲染”提交（派生提交），所以这里必须强推覆盖它；
 # 保护分支已在上一步临时解除，推完会恢复。
 git push -f codehub main
 git fetch -q codehub main
 
-say "渲染公司版安装提示词"
+say "渲染 CodeHub 版安装提示词"
 python3 scripts/render-codehub-prompt.py
 if git diff --quiet -- "$DOC"; then
-  echo "  公司版已经是当前内容，无需额外提交"
+  echo "  CodeHub 版已经是当前内容，无需额外提交"
 else
   git add "$DOC"
-  git commit -q -m "本地渲染：安装提示词改为公司仓库版（勿手工改，见 scripts/sync-codehub.sh）"
+  git commit -q -m "本地渲染：安装提示词改为 CodeHub 版（勿手工改，见 scripts/sync-codehub.sh）"
   git push codehub main
 fi
 

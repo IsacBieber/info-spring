@@ -6,7 +6,7 @@
 
 - **只有 `main` 是发布线，也是唯一的构建来源。** 不要从其他分支构建、部署，也不要把别的分支内容混进来。
 - 新改动直接在 `main` 上做；做实验可以开分支，但**部署只认 `main`**。
-- 远程仓库是 `IsacBieber/info-spring`。开工前先 `git fetch`：用户在家（Windows）和公司（Linux 服务器）两处开发，另一边可能刚推过。
+- 远程仓库是 `IsacBieber/info-spring`。开工前先 `git fetch`：用户在 Windows 和 Linux 服务器两处开发，另一边可能刚推过。
 - 发版：推一个 `v` 开头的标签，`.github/workflows/release.yml` 会编出 Windows、Linux 两个单文件程序挂到 Releases。
 
 ## 改完怎么算完（两条都过才算）
@@ -83,11 +83,11 @@ cd frontend && SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
 
 - `origin` = GitHub `IsacBieber/info-spring`；`codehub` = `codehub-y.huawei.com/h30085625/info-spring`。
 - 先推 GitHub（`git push origin main`），再一条命令同步 CodeHub：`bash scripts/sync-codehub.sh`。
-  它自己会：起隧道、临时解除 `main` 保护、推共享提交、渲染公司版安装提示词、恢复保护、把本地切回 `origin/main`。
+  它自己会：起隧道、临时解除 `main` 保护、推共享提交、渲染 CodeHub 版安装提示词、恢复保护、把本地切回 `origin/main`。
 - **不要手工往 CodeHub 推**，也不要在 CodeHub 仓库里手改 `docs/安装提示词.md`：
-  这个文件按仓库渲染（GitHub 版只写 GitHub，公司版只写 CodeHub），
-  GitHub 仓库里提交的是源文件，公司版由 `scripts/render-codehub-prompt.py` 生成。改提示词请改源文件再跑同步脚本。
-- 所以两个仓库的 `main` 会差一个提交（公司仓库多一个“本地渲染”提交），这是**预期**的，别去“对齐”它。
+  这个文件按仓库渲染（GitHub 版只写 GitHub，CodeHub 版只写 CodeHub），
+  GitHub 仓库里提交的是源文件，CodeHub 版由 `scripts/render-codehub-prompt.py` 生成。改提示词请改源文件再跑同步脚本。
+- 所以两个仓库的 `main` 会差一个提交（CodeHub 仓库多一个“本地渲染”提交），这是**预期**的，别去“对齐”它。
 - CodeHub 的 `main` 是保护分支，禁止强推；旧版 Python 历史保存在 `archive/python-v0.1.11` 分支。
 - 凭证在 `~/.git-credentials`（codehub 一条）；没有凭证会报 `HTTP Basic: Access denied`。
 - 隧道自动起：`sh ~/.git-certs/start_tunnel.sh`（看 44302 端口）；推送要清 `no_proxy`（含 `.huawei.com`），脚本已处理。
