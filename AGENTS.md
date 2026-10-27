@@ -78,3 +78,13 @@ cd frontend && SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
 - 不要把设计稿、研究资料、截图塞回仓库（它们已被移出，历史里还有）。`docs/design/` 只留被测试校验的两份。
 - 不要给仓库加新的发布分支；`main` 之外的分支一律视为临时实验。
 - 不要为了让内容通过检查规则去绕规则（自动替用户回答“问人”、往原文里加字凑条件、编造缩写解释）。规则拦下来的，要么改内容，要么问用户。
+
+## 发布同步（两个远端）
+
+- `origin` = GitHub `IsacBieber/info-spring`；`codehub` = `codehub-y.huawei.com/h30085625/info-spring`。
+- 先推 GitHub（origin），再同步 CodeHub：
+  - CodeHub 只能走内网隧道：`sh ~/.git-certs/start_tunnel.sh`（看 44302 端口；进程僵死时脚本会重起）
+  - 推送时要清掉 `no_proxy`（里面含 `.huawei.com`，否则 git 绕过代理直连失败）：
+    `env no_proxy= NO_PROXY= https_proxy=http://127.0.0.1:44302 http_proxy=http://127.0.0.1:44302 git push codehub main`
+- CodeHub 的 `main` 是保护分支，禁止强推；旧版 Python 历史保存在 `archive/python-v0.1.11` 分支。
+- 凭证在 `~/.git-credentials`（codehub 一条）；没有凭证会报 `HTTP Basic: Access denied`。
