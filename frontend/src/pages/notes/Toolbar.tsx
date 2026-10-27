@@ -47,6 +47,8 @@ const HIGHLIGHTS = [
   { name: "purple", label: "紫" },
 ]
 
+type StyleKey = "bold" | "italic" | "underline" | "strike" | "fontSize" | "fontFamily" | "backgroundColor"
+
 export function Toolbar({ editor }: { editor: Ed }) {
   const [, force] = useState(0)
   useEffect(() => editor.onSelectionChange(() => force((x) => x + 1)), [editor])
@@ -57,7 +59,18 @@ export function Toolbar({ editor }: { editor: Ed }) {
   } catch {
     block = undefined
   }
-  const styles = editor.getActiveStyles() as Record<string, string | boolean | undefined>
+  // 光标在空段落、还没打字时，样式是“待用”的（stored marks），不在选区上。
+  // 按钮状态要把这份待用样式算进去，点完立刻就能看到亮起。
+  const styles = { ...(editor.getActiveStyles() as Record<string, string | boolean | undefined>) }
+  let stored: readonly import("@tiptap/pm/model").Mark[] | null = null
+  try {
+    stored = editor.prosemirrorState.storedMarks ?? null
+  } catch {
+    stored = null
+  }
+  if (stored) {
+    for (const mark of stored) styles[mark.type.name] = (mark.attrs as { stringValue?: string }).stringValue ?? true
+  }
   const headingProps = block?.type === "heading" ? (block.props as { level: number; isToggleable?: boolean }) : undefined
   const level = headingProps?.level ?? 0
   const current = BLOCK_TYPES.find((t) => t.level === level) ?? BLOCK_TYPES[0]
@@ -72,26 +85,47 @@ export function Toolbar({ editor }: { editor: Ed }) {
     editor.updateBlock(block, { type: block.type === type ? "paragraph" : type })
     editor.focus()
   }
-  const toggle = (style: "bold" | "italic" | "underline" | "strike") => {
-    editor.toggleStyles({ [style]: true })
-    editor.focus()
+  // 样式应用：有选中文字就作用在选区上；光标在空段落就先记成“待用样式”（stored marks），下一个字生效。
+  const applyStyle = (key: StyleKey, next: string | boolean | null) => {
+    const current = styles[key]
+    // 再点一次已经生效的加粗/斜体等 = 关掉
+    const desired = next === true && current === true ? null : next === "" ? null : next
+    try {
+      if (!editor.prosemirrorState.selection.empty) {
+        // 先把选区里同类样式整体清掉（不管旧值是什么），再按需要加新值：
+        // 这样“选默认/清除”一定生效，混合选区也会被统一成同一个值。
+        const type = editor.prosemirrorState.schema.marks[key]
+        if (type) {
+          editor.transact((tr) => {
+            tr.removeMark(tr.selection.from, tr.selection.to, type)
+          })
+        } else if (typeof current === "string" || typeof current === "boolean") {
+          editor.removeStyles({ [key]: current } as never)
+        }
+        if (desired !== null) editor.addStyles({ [key]: desired } as never)
+        editor.focus()
+      } else {
+        const base = (editor.prosemirrorState.storedMarks ?? []).filter((mark) => mark.type.name !== key)
+        if (desired !== null) {
+          const type = editor.prosemirrorState.schema.marks[key]
+          if (type) base.push(desired === true ? type.create() : type.create({ stringValue: desired }))
+        }
+        editor.transact((tr) => {
+          tr.setStoredMarks(base)
+          tr.setMeta("addToHistory", false)
+        })
+        editor.focus()
+      }
+    } catch {
+      // 万一这个版本没有底层接口：退回原来的选区样式，至少选中文字时可用
+      if (desired !== null) editor.addStyles({ [key]: desired } as never)
+      editor.focus()
+    }
+    force((x) => x + 1)
   }
   const toggleCollapsible = () => {
     if (!block || !headingProps) return
     editor.updateBlock(block, { props: { isToggleable: !headingProps.isToggleable } })
-    editor.focus()
-  }
-  // 字号、字体作用于选中的文字；选“默认”即清除
-  const setStyle = (key: "fontSize" | "fontFamily", value: string) => {
-    const active = styles[key]
-    if (typeof active === "string") editor.removeStyles({ [key]: active })
-    if (value) editor.addStyles({ [key]: value })
-    editor.focus()
-  }
-  const highlight = (color: string | null) => {
-    const active = styles.backgroundColor
-    if (typeof active === "string") editor.removeStyles({ backgroundColor: active })
-    if (color) editor.addStyles({ backgroundColor: color })
     editor.focus()
   }
 
@@ -124,9 +158,9 @@ export function Toolbar({ editor }: { editor: Ed }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-28">
           <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">字号</DropdownMenuLabel>
-          <DropdownMenuItem onClick={() => setStyle("fontSize", "")}>默认</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => applyStyle("fontSize", null)}>默认（20）</DropdownMenuItem>
           {FONT_SIZES.map((size) => (
-            <DropdownMenuItem key={size} onClick={() => setStyle("fontSize", size)} className={cn(styles.fontSize === size && "bg-accent")}>
+            <DropdownMenuItem key={size} onClick={() => applyStyle("fontSize", size)} className={cn(styles.fontSize === size && "bg-accent")}>
               <span className="tabular-nums">{parseInt(size)}</span>
             </DropdownMenuItem>
           ))}
@@ -141,16 +175,16 @@ export function Toolbar({ editor }: { editor: Ed }) {
         <DropdownMenuContent align="start">
           <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">字体</DropdownMenuLabel>
           {FONTS.map((f) => (
-            <DropdownMenuItem key={f.label} onClick={() => setStyle("fontFamily", f.value)} className={cn((styles.fontFamily ?? "") === f.value && "bg-accent")}>
+            <DropdownMenuItem key={f.label} onClick={() => applyStyle("fontFamily", f.value || null)} className={cn((styles.fontFamily ?? "") === f.value && "bg-accent")}>
               <span style={{ fontFamily: f.value || undefined }}>{f.label}</span>
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <IconButton label="加粗" active={!!styles.bold} onClick={() => toggle("bold")}><Bold className="size-4" /></IconButton>
-      <IconButton label="斜体" active={!!styles.italic} onClick={() => toggle("italic")}><Italic className="size-4" /></IconButton>
-      <IconButton label="下划线" active={!!styles.underline} onClick={() => toggle("underline")}><Underline className="size-4" /></IconButton>
-      <IconButton label="删除线" active={!!styles.strike} onClick={() => toggle("strike")}><Strikethrough className="size-4" /></IconButton>
+      <IconButton label="加粗" active={!!styles.bold} onClick={() => applyStyle("bold", true)}><Bold className="size-4" /></IconButton>
+      <IconButton label="斜体" active={!!styles.italic} onClick={() => applyStyle("italic", true)}><Italic className="size-4" /></IconButton>
+      <IconButton label="下划线" active={!!styles.underline} onClick={() => applyStyle("underline", true)}><Underline className="size-4" /></IconButton>
+      <IconButton label="删除线" active={!!styles.strike} onClick={() => applyStyle("strike", true)}><Strikethrough className="size-4" /></IconButton>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon" className={cn("size-8 text-muted-foreground hover:text-foreground", styles.backgroundColor && "bg-accent text-foreground")} aria-label="高亮" title="高亮" onMouseDown={(e) => e.preventDefault()}>
@@ -161,10 +195,10 @@ export function Toolbar({ editor }: { editor: Ed }) {
           <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">高亮</DropdownMenuLabel>
           <div className="flex gap-1.5 px-2 pb-2">
             {HIGHLIGHTS.map((h) => (
-              <button key={h.name} className="size-6 rounded-md border" style={{ background: `var(--hl-${h.name})` }} aria-label={`${h.label}色高亮`} title={`${h.label}色`} onMouseDown={(e) => e.preventDefault()} onClick={() => highlight(h.name)} />
+              <button key={h.name} className="size-6 rounded-md border" style={{ background: `var(--hl-${h.name})` }} aria-label={`${h.label}色高亮`} title={`${h.label}色`} onMouseDown={(e) => e.preventDefault()} onClick={() => applyStyle("backgroundColor", h.name)} />
             ))}
           </div>
-          <DropdownMenuItem onClick={() => highlight(null)}>清除高亮</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => applyStyle("backgroundColor", null)}>清除高亮</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <IconButton label="项目列表" active={block?.type === "bulletListItem"} onClick={() => setListType("bulletListItem")}><List className="size-4" /></IconButton>

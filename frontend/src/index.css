@@ -154,3 +154,9 @@
   --bn-colors-highlights-pink-background: var(--hl-pink);
   --bn-colors-highlights-purple-background: var(--hl-purple);
 }
+
+/* 笔记正文默认 20px：没单独设过字号的文字都按这个显示；行高跟着调一点，读起来不挤 */
+.bn-container .bn-editor {
+  font-size: 20px;
+  line-height: 1.7;
+}
