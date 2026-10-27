@@ -30,7 +30,9 @@ protect()   { curl -sk --max-time 20 -X POST -H "PRIVATE-TOKEN: $TOKEN" -H "Cont
 
 say "推共享提交到 CodeHub"
 unprotect
-git push codehub main
+# 公司仓库 main 上会多一个“本地渲染”提交（派生提交），所以这里必须强推覆盖它；
+# 保护分支已在上一步临时解除，推完会恢复。
+git push -f codehub main
 git fetch -q codehub main
 
 say "渲染公司版安装提示词"
