@@ -224,6 +224,20 @@ describe("T-30 反向构造（M4 覆盖的错误码）", () => {
     }
   });
 
+  test("C6：一个字母加数字（Q3）里的数字照样核对，引文里没有就拒", () => {
+    const { store, cleanup } = setup();
+    try {
+      const request = createRequest(tokenFor(store, ["r1"]));
+      (request["ops"] as Array<Record<string, unknown>>)[0] = {
+        ...firstOp(request),
+        key_points: [{ text: "Q3（第三季度）的苹果都好吃", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
+      };
+      expectOneError(store, request, "NUMBER_NOT_IN_QUOTE");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("NUMBER_NOT_IN_QUOTE：结论里的数字不在引文里", () => {
     const { store, cleanup } = setup();
     try {

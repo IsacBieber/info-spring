@@ -117,6 +117,9 @@ export function isOneSentence(text: string): boolean {
 /**
  * 规范化文字：连续空白合并成一个空格，去掉首尾空白；其余不变
  * （全角半角、大小写都保留，不做“差不多就行”的归一，规则总表 2.4）。
+ *
+ * 注意：引文的原文位置换算（findQuote 里的 originalRange）依赖“这里只动空白”。
+ * 要加别的变换（全角转半角、改大小写……），得同时改那里的换算；text-quote.test.ts 有随机测试会报出来。
  */
 export function normalizeText(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
@@ -152,7 +155,11 @@ export interface QuoteNotFound {
 
 export type QuoteSearchResult = QuoteFound | QuoteAmbiguous | QuoteNotFound;
 
-/** 只在唯一命中后定位两个边界，不给整份原文的每个字建立位置表。引文首尾没有空白。 */
+/**
+ * 只在唯一命中后定位两个边界，不给整份原文的每个字建立位置表。引文首尾没有空白。
+ * 前提：normalizeText 只把连续空白合成一个空格、去掉首尾空白，其余字原样保留。
+ * 所以规范化文本就是原文里的“非空白片段”用单个空格连起来，按片段往回数就能换算出原文位置。
+ */
 function originalRange(source: string, start: number, end: number): Pick<QuoteFound, "originalStart" | "originalEnd"> {
   let normalized = 0;
   let originalStart = 0;
@@ -348,6 +355,11 @@ const NUMBER_PATTERN = /^[-+−]?\d+(?:[.,]\d+)*(?:%|‰)?/;
 const CHINESE_NUMERAL_PATTERN = /^[零一二三四五六七八九十百千万亿两]+/u;
 /** 以字母开头的英文术语、代码标识符（同 TERM_PATTERN）：里面的数字是名字的一部分，不算数字。 */
 const TERM_AT_START_PATTERN = /^[A-Za-z_][A-Za-z0-9_.\-/]*/;
+/**
+ * 例外：整个写法正好是“一个字母 + 数字”（Q3、V1、x2、H100），数字本身就是信息（第几季度、第几版、几倍），照样算数字。
+ * 字母更多或带下划线、点的（HY2、IPv6、v2rayNG、x86_64）才当名字。
+ */
+const LETTER_NUMBER_PATTERN = /^[A-Za-z](\d+(?:\.\d+)?)$/;
 
 /**
  * 含中文数字、但不表示数量的固定词（规则总表 2.6）。这些词里的数字字不算数字，
@@ -477,7 +489,8 @@ function readUnitAfter(text: string, from: number): string | null {
 
 /**
  * 抽取数字（阿拉伯数字、分数、幂、中文数字），每个数字连同它后面的单位成为一项（规则总表 2.6）。
- * 英文术语、代码标识符整个跳过：HY2、v2rayNG、IPv6 里的数字是名字，不是数量。
+ * 英文术语、代码标识符整个跳过：HY2、v2rayNG、IPv6 里的数字是名字，不是数量；
+ * 只有“一个字母 + 数字”（Q3、V1）例外，数字照样算。
  */
 export function extractNumbers(text: string): NumberToken[] {
   const tokens: NumberToken[] = [];
@@ -486,6 +499,8 @@ export function extractNumbers(text: string): NumberToken[] {
     const rest = text.slice(index);
     const term = TERM_AT_START_PATTERN.exec(rest);
     if (term !== null) {
+      const digits = LETTER_NUMBER_PATTERN.exec(term[0])?.[1];
+      if (digits !== undefined) tokens.push({ text: digits, value: digits, unit: readUnitAfter(text, index + term[0].length) });
       index += term[0].length;
       continue;
     }

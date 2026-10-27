@@ -100,4 +100,23 @@ describe("T-04 引文查找（规则总表 2.5）", () => {
       else throw new Error("生成的引文必须在原文中");
     }
   });
+
+  test("原文位置换算：随机原文（夹着各种空白、全角、表情）里任取一段引文，换算回去的原文片段规范化后正好是引文", () => {
+    // 锁住 originalRange 的前提：规范化只动空白。以后改了 normalizeText 而没改换算，这里会失败。
+    const random = makeRandom(2027);
+    const pieces = ["苹果", "香蕉", "Ａｐｐｌｅ", "Apple", "apple", "😀", "，", "。", "12.5%", " ", "  ", "\n", "\t", "　", " \n "];
+    for (let round = 0; round < 300; round += 1) {
+      const source = Array.from({ length: 5 + Math.floor(random() * 30) }, () => pieces[Math.floor(random() * pieces.length)] ?? "").join("");
+      // 按整字取（不把表情这种两格的字切成半个）
+      const chars = Array.from(normalizeText(source));
+      if (chars.length < 2) continue;
+      const start = Math.floor(random() * (chars.length - 1));
+      const end = start + 1 + Math.floor(random() * Math.min(8, chars.length - start - 1));
+      const quote = chars.slice(start, end).join("").trim();
+      if (quote.length === 0) continue;
+      const result = findQuote(source, quote);
+      if (result.kind !== "found") continue; // 出现多次的不定位
+      expect(normalizeText(source.slice(result.originalStart, result.originalEnd))).toBe(normalizeText(quote));
+    }
+  });
 });

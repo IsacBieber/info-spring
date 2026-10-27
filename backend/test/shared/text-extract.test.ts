@@ -51,8 +51,14 @@ describe("T-05 机械抽取（规则总表 2.6）", () => {
   });
 
   test("英文术语、代码标识符里的数字是名字的一部分，不算数字", () => {
-    expect(tokens("HY2（Hysteria2 代理协议）、v2rayNG、IPv6、q10")).toEqual([]);
+    expect(tokens("HY2（Hysteria2 代理协议）、v2rayNG、IPv6")).toEqual([]);
     expect(tokens("x86_64 上跑了 3 次")).toEqual([["3", "次"]]);
+  });
+
+  test("例外：一个字母加数字（Q3、V1、x2、H100）里的数字是信息，照样算数字", () => {
+    expect(tokens("Q3 营收")).toEqual([["3", "营"]]);
+    expect(tokens("从 V1 升到 V2，快了 x2")).toEqual([["1", "升"], ["2", null], ["2", null]]);
+    expect(tokens("H100 显卡、q10")).toEqual([["100", "显"], ["10", null]]);
     // 数字在前、字母在后仍是数字带单位
     expect(tokens("300Mbps，8443 端口")).toEqual([
       ["300", "Mbps"],
