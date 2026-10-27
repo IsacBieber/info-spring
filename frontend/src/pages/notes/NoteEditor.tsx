@@ -93,7 +93,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         <WidthHandle side="left" width={width} />
         <WidthHandle side="right" width={width} />
         <div className="px-[54px]">
-          <div className="h-5 text-meta text-muted-foreground">{path.length ? path.join(" / ") : "最上级"}</div>
+          <div className="h-5 text-list text-muted-foreground">{path.length ? path.join(" / ") : "最上级"}</div>
           <input
             id="note-title"
             value={title}
@@ -104,8 +104,9 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
             placeholder="无标题笔记"
             className="mt-1 w-full bg-transparent text-display font-semibold leading-snug outline-none placeholder:text-muted-foreground/50"
           />
+          <div className="mt-4 h-px bg-border/40" aria-hidden />
         </div>
-        <div className="mt-4">
+        <div className="mt-5">
           <BlockNoteView
             editor={editor}
             theme={resolvedTheme}
@@ -168,7 +169,9 @@ function WidthHandle({ side, width }: { side: "left" | "right"; width: ReturnTyp
         side === "left" ? "-left-1.5" : "-right-1.5",
       )}
     >
-      <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-border" />
+      {/* 平时是一条很淡的竖线，鼠标移上去变清楚；中间的小握把提示这里可以横向拖 */}
+      <div className="mx-auto h-full w-px bg-border/40 transition-colors group-hover:bg-border/80 group-active:bg-primary/50" />
+      <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-border/60 transition-colors group-hover:bg-primary/40" />
     </div>
   )
 }
