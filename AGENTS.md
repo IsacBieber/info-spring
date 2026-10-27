@@ -25,6 +25,7 @@
 | `backend/src/engine/` | 内存里的当前状态。`state.ts` 是状态的形状，`apply.ts` 是**唯一**把事件套到状态上的函数，`library.ts` 是唯一写入口（追加事件 + 套用，一个事务，失败整体回滚），另有快照、摘要、视图 |
 | `backend/src/persist/` | SQLite 账本：事件、原文、调用记录、快照。只追加，表上有触发器禁止改删 |
 | `backend/src/rules/` | 写入检查，一条规则一个函数（B/C/D 组），编号对应《程序规则总表》 |
+| `backend/src/search/` | 检索：内容按层拆成单位（`units.ts`：标题、做什么、要点、正文分段、原文分段、笔记分段），字面 BM25（`lexical.ts`）+ 按意思（`semantic.ts`，小型中文向量模型在 `encoder-worker.ts` 子进程里跑，只用 CPU）按名次合并、模糊时给反问候选（`engine.ts`），归档写法提醒（`advice.ts`）。索引是派生数据，按当前状态懒同步，不进账本；向量缓存在 `<库>/search-vectors.db`、模型在 `<库>/models/`，删了会重建 |
 | `backend/src/ops/` | 各个操作：读（`read.ts`）、写（`write.ts`）、复核（`review.ts`）、评审（`queue.ts`）、笔记、网页取数（`web.ts`）、维护 |
 | `backend/src/server/` | 常驻服务（`service.ts`）、操作表与权限（`ops-table.ts`、`dispatch.ts`）、MCP（`mcp.ts`、`tools.ts`）、命令行（`cli.ts`、`client.ts`） |
 | `shared/` | 前后端共用：事件和请求的结构（`schema/`）、文字处理（`text.ts`）、版面常数（`layout.json`） |
@@ -71,6 +72,7 @@ cd frontend && SPRING_PORT=<端口> VITE_SPRING_TOKEN=<口令> npm run dev
 - 库在 `~/info-spring`（可用 `SPRING_HOME` 覆盖），是只追加的事件账本。
 - 换程序、回滚程序都**不影响库数据**；但不要 `rm -rf` 这个目录，也不要在服务运行时手工改库文件。
 - 备份：`spring backup`。
+- 检索的派生文件：`search-vectors.db`（向量缓存）、`models/`（模型文件）。删掉不影响库，下次启动会重算/重下。公司网络下不了模型时，把别处的 `models/Xenova/bge-small-zh-v1.5` 整个目录拷过来，或设 `SPRING_HF_MIRROR`。评测检索：`bun scripts/search-eval.ts <题目.json>`（格式见 `scripts/search-eval.example.json`）。
 
 ## 红线
 

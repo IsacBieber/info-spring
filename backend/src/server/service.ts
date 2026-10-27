@@ -11,6 +11,7 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Library } from "../engine/library";
+import { prepareQuery, semanticStatus } from "../search/semantic";
 import type { Entry } from "../ops/context";
 import { configPath, readSavedHome, readTheme, writeSavedHome, writeTheme, type Theme } from "./config";
 import { dispatch, type Call, type DispatchResult } from "./dispatch";
@@ -163,9 +164,11 @@ export function startService(library: Library, home: string, options: ServiceOpt
         const body = (await request.json()) as { op?: unknown; input?: unknown; actor?: unknown; entry?: unknown; session?: unknown };
         const entry: Entry = body.entry === "cli" ? "cli" : "mcp";
         const actor = typeof body.actor === "string" && body.actor.startsWith("agent:") ? body.actor : "agent:";
-        return Response.json(run({ op: String(body.op ?? ""), input: (body.input as Record<string, unknown> | undefined) ?? {}, actor, entry, reviewSession: typeof body.session === "string" ? body.session : null }));
+        const input = (body.input as Record<string, unknown> | undefined) ?? {};
+        if (body.op === "search" && typeof input["query"] === "string") await prepareQuery(library, input["query"]);
+        return Response.json(run({ op: String(body.op ?? ""), input, actor, entry, reviewSession: typeof body.session === "string" ? body.session : null }));
       }
-      if (url.pathname === "/api/health") return Response.json({ ok: true, seq: library.state.seq });
+      if (url.pathname === "/api/health") return Response.json({ ok: true, seq: library.state.seq, search: semanticStatus(library) });
       // 设置页：当前库位置 + 文件夹浏览（只在服务侧读盘，浏览器拿不到本机路径）
       if (url.pathname === "/api/library" && request.method === "GET") {
         return Response.json({ ok: true, result: { home, saved: readSavedHome(), config: configPath() } });
@@ -201,6 +204,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
       const read = WEB_READS[url.pathname];
       if (read !== undefined && request.method === "GET") {
         const call = read(url);
+        if (call.op === "search" && typeof call.input["query"] === "string") await prepareQuery(library, call.input["query"]);
         return Response.json(run({ ...call, actor: "user", entry: "web" }));
       }
       if (url.pathname === "/api/op" && request.method === "POST") {

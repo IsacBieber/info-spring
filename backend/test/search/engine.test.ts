@@ -1,0 +1,208 @@
+/**
+ * 分层混合检索（search/engine.ts）：按真实记录的结构（标题、做什么、要点、正文、原文）造一个小库，
+ * 看各层能不能各自命中、长文会不会霸榜、模糊时会不会反问。
+ */
+import { describe, expect, test } from "bun:test";
+import type { NewEvent } from "../../../shared/schema/events";
+import { search } from "../../src/ops/read";
+import { searchIndexOf, SearchIndex, queryShape } from "../../src/search/engine";
+import { tokenize } from "../../src/search/tokenize";
+import { chunkText } from "../../src/search/units";
+import { asAgent, openTempStore } from "../support/helpers";
+
+const AT = "2026-10-28T20:00:00+08:00";
+const actor = "agent:test";
+
+function record(id: string, parent: string | null, title: string, purpose: string, points: string[], detail = ""): NewEvent {
+  return {
+    type: "record_created",
+    actor,
+    at: AT,
+    payload: {
+      record_id: id,
+      title,
+      purpose,
+      key_points: points.map((text, index) => ({ kp_id: `k${index + 1}`, text })),
+      detail,
+      parent_id: parent,
+      source_ids: [],
+      ...(parent === null ? { root_state: { goal: `${title}的目标`, progress: "进行中", basis: [] } } : {}),
+    },
+  };
+}
+
+const LONG_DETAIL = `${"这一段讲的是部署流程里和本题无关的各种琐事，比如目录怎么建、权限怎么给、日志放哪里。".repeat(30)}\n\n最后补一句：回滚时要先停掉定时任务，否则会把旧数据又写回去。`;
+
+function library(): NewEvent[] {
+  return [
+    {
+      type: "source_captured",
+      actor,
+      at: AT,
+      payload: { source_id: "s1", kind: "会话", locator: "缓存讨论会话", text: "我们测了一下，Redis 的过期策略改成惰性删除加定期删除以后，cache_hits 从 70% 涨到了 92%。", previous_source_id: null },
+    },
+    record("r1", null, "缓存层改造", "把查询结果缓存起来，减轻数据库压力", ["先做读缓存，写操作直接失效"]),
+    record("r2", "r1", "缓存过期策略", "决定缓存数据什么时候失效", ["用惰性删除加定期删除", "cache_hits 从 70% 涨到 92%"]),
+    record("r3", "r1", "部署与回滚", "上线和出问题时怎么退回", ["灰度发布先放 5% 流量"], LONG_DETAIL),
+    record("r4", null, "数据库连接池", "连接池大小怎么定", ["连接数按 CPU 核数的两倍起步"], "提到过一次缓存，但这里主要讲连接池。缓存不是重点。"),
+    record("r5", null, "前端性能优化", "首页加载太慢，想办法提速", ["图片懒加载", "接口结果在浏览器里缓存五分钟"]),
+  ];
+}
+
+function withLibrary(run: (ctx: ReturnType<typeof asAgent>, store: ReturnType<typeof openTempStore>["store"]) => void): void {
+  const { store, cleanup } = openTempStore();
+  try {
+    store.write(library());
+    run(asAgent(store, actor, AT), store);
+  } finally {
+    cleanup();
+  }
+}
+
+describe("切词与切块", () => {
+  test("汉字两两成词，英文整词小写，标识符另拆出各段", () => {
+    const { terms } = tokenize("缓存 cache_hits fooBar");
+    expect(terms).toContain("缓存");
+    expect(terms).toContain("cache_hits");
+    expect(terms).toContain("cache");
+    expect(terms).toContain("hits");
+    expect(terms).toContain("foobar");
+    expect(terms).toContain("bar");
+  });
+
+  test("长正文按段切块，单块不超过上限，末尾一段不丢", () => {
+    const chunks = chunkText(LONG_DETAIL);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.every((chunk) => chunk.length <= 600)).toBe(true);
+    expect(chunks.at(-1)).toContain("回滚时要先停掉定时任务");
+  });
+
+  test("查询的样子：代码样的词、关键词、一句话", () => {
+    expect(queryShape("cache_hits")).toBe("code");
+    expect(queryShape("缓存")).toBe("keywords");
+    expect(queryShape("之前那个关于数据什么时候失效的讨论")).toBe("sentence");
+  });
+});
+
+describe("分层命中", () => {
+  test("标题命中排在只在正文顺带提到的前面", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "连接池" });
+      expect(result.hits[0]?.id).toBe("r4");
+      const caching = search(ctx, { query: "缓存层" });
+      expect(caching.hits[0]?.id).toBe("r1");
+    });
+  });
+
+  test("要点里的具体结论能直接找到，并标出命中在“关键结论”", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "惰性删除" });
+      const hit = result.hits.find((item) => item.kind === "record");
+      expect(hit?.id).toBe("r2");
+      expect(hit?.where).toBe("关键结论");
+      expect(hit?.path).toEqual(["缓存层改造"]);
+    });
+  });
+
+  test("长正文的最后一段也能搜到，片段给的是命中那段而不是开头", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "回滚 定时任务" });
+      const hit = result.hits.find((item) => item.id === "r3");
+      expect(hit).toBeDefined();
+      expect(hit?.snippet).toContain("定时任务");
+    });
+  });
+
+  test("长正文不霸榜：重复很多遍的无关词不会把它顶到标题命中前面", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "部署" });
+      expect(result.hits[0]?.id).toBe("r3");
+      const pool = search(ctx, { query: "权限" });
+      // 只有 r3 的正文提到“权限”：能找到，但它是正文命中
+      expect(pool.hits[0]?.where).toBe("正文");
+    });
+  });
+
+  test("代码名整词和拆开的段都能命中；原文也一起搜", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "cache_hits" });
+      expect(result.hits.map((hit) => hit.id)).toContain("r2");
+      expect(result.hits.map((hit) => hit.id)).toContain("s1");
+      expect(search(ctx, { query: "hits" }).hits.map((hit) => hit.id)).toContain("r2");
+    });
+  });
+
+  test("记录编号精确命中，排第一，不反问", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "r4" });
+      expect(result.hits[0]?.id).toBe("r4");
+      expect(result.clarify).toBeUndefined();
+    });
+  });
+
+  test("目标与进展也进索引", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "前端性能优化的目标" });
+      expect(result.hits[0]?.id).toBe("r5");
+    });
+  });
+});
+
+describe("模糊时反问", () => {
+  test("几个课题都沾边、分不出高下：给出 clarify，每个课题一条", () => {
+    withLibrary((ctx) => {
+      const result = search(ctx, { query: "缓存" });
+      expect(result.clarify).toBeDefined();
+      const ids = result.clarify?.options.map((option) => option.id) ?? [];
+      expect(ids.length).toBeGreaterThanOrEqual(2);
+      // r1、r2 同属“缓存层改造”，只出一条
+      expect(ids.filter((id) => id === "r1" || id === "r2").length).toBe(1);
+      expect(ids).toContain("r5");
+      expect(result.hint).toContain("clarify");
+    });
+  });
+
+  test("明显只有一个答案时不反问", () => {
+    withLibrary((ctx) => {
+      expect(search(ctx, { query: "灰度发布" }).clarify).toBeUndefined();
+    });
+  });
+});
+
+describe("增量更新", () => {
+  test("改了记录：旧说法搜不到，新说法搜得到；取代后旧记录不出现", () => {
+    withLibrary((ctx, store) => {
+      expect(search(ctx, { query: "灰度发布" }).hits[0]?.id).toBe("r3");
+      store.write([{ type: "content_revised", actor, at: AT, payload: { record_id: "r3", aspect: "key:k1", value: { text: "蓝绿部署，两套环境切换" } } }]);
+      expect(search(ctx, { query: "灰度发布" }).hits.some((hit) => hit.id === "r3")).toBe(false);
+      expect(search(ctx, { query: "蓝绿部署" }).hits[0]?.id).toBe("r3");
+    });
+  });
+
+  test("同一个库重复检索只建一次索引；库没变不重建", () => {
+    withLibrary((ctx, store) => {
+      search(ctx, { query: "缓存" });
+      const index = searchIndexOf(store);
+      const size = index.lexical.size;
+      search(ctx, { query: "连接池" });
+      expect(index.lexical.size).toBe(size);
+      expect(index).toBeInstanceOf(SearchIndex);
+    });
+  });
+});
+
+describe("按意思检索（用假向量代替模型）", () => {
+  test("没有共同字词时靠向量找到，mode=semantic，并提示先确认", () => {
+    withLibrary((_ctx, store) => {
+      const index = searchIndexOf(store);
+      // 假向量：只让 r2 的“做什么”和查询意思相近
+      const near = new Float32Array([1, 0]);
+      const far = new Float32Array([0, 1]);
+      const outcome = index.search(store.state, "条目多久会作废", {
+        vectors: { query: near, floor: 0.5, vectorOf: (unit) => (unit.id === "r2" && unit.layer === "purpose" ? near : far) },
+      });
+      expect(outcome.hits[0]?.id).toBe("r2");
+      expect(outcome.hits[0]?.mode).toBe("semantic");
+    });
+  });
+});

@@ -43,6 +43,8 @@ writeFileSync(
     'import { run } from "../backend/src/server/cli";',
     ...files.map((file, index) => `import f${index} from ${JSON.stringify(importPath(file))} with { type: "file" };`),
     `registerEmbeddedWeb({ ${files.map((file, index) => `${JSON.stringify(file)}: f${index}`).join(", ")} });`,
+    // 按意思检索的编码子进程（search/encoder-worker.ts）不打进单文件：运行时到构建它的仓库里找，用系统的 bun 启动
+    `(globalThis as Record<string, unknown>).SPRING_BUILD_ROOT = ${JSON.stringify(ROOT)};`,
     "await run(process.argv.slice(2));",
     "",
   ].join("\n"),

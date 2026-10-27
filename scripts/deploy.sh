@@ -25,6 +25,10 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 echo "  main @ $(git rev-parse --short HEAD)"
 
+say "安装依赖"
+# 按意思检索的编码子进程（CPU 推理）不打进单文件，程序运行时用这个仓库的代码和 node_modules 启动它
+bun install --frozen-lockfile
+
 say "构建前端"
 (cd frontend && npm run build)
 

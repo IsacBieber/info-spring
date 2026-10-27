@@ -20,6 +20,7 @@ import { Library } from "../engine/library";
 import { callService, ensureService } from "./client";
 import { readSavedHome } from "./config";
 import { McpConnection, startMcpServer } from "./mcp";
+import { disableSemantic, enableSemantic } from "../search/semantic";
 import { startService } from "./service";
 import { SCENE_TEXT, type Scene } from "./tools";
 import { defaultWebRoot } from "./web-files";
@@ -52,7 +53,9 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
       const library = Library.open(join(home, "spring.db"));
       const root = defaultWebRoot();
       const service = startService(library, home, root === undefined ? {} : { webRoot: root });
+      enableSemantic(library, home); // 后台加载，不等；没加载好之前只有字面检索
       const stop = (): void => {
+        disableSemantic(library);
         service.stop();
         library.close();
         process.exit(0);

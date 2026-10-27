@@ -1,0 +1,92 @@
+/**
+ * 字面检索：每个单位一份 BM25（看词有多稀有、出现几次、单位有多长），各层分开算平均长度。
+ * 增量维护：实体变了只替换它的单位。
+ */
+import { tokenize } from "./tokenize";
+import type { Layer, Unit } from "./units";
+
+const K1 = 1.2;
+const B = 0.75;
+
+export class LexicalIndex {
+  private readonly postings = new Map<string, Map<number, number>>();
+  /** 单位序号 → 单位（删除后留空洞，序号不复用）。 */
+  readonly units: Array<Unit | undefined> = [];
+  private readonly lengths: number[] = [];
+  private readonly unitTerms: Array<string[] | undefined> = [];
+  private readonly layerTotals = new Map<Layer, { count: number; length: number }>();
+  private live = 0;
+
+  add(unit: Unit): number {
+    const ordinal = this.units.push(unit) - 1;
+    const { terms, chars } = tokenize(unit.text);
+    const counts = new Map<string, number>();
+    for (const term of [...terms, ...chars]) counts.set(term, (counts.get(term) ?? 0) + 1);
+    for (const [term, tf] of counts) {
+      let list = this.postings.get(term);
+      if (list === undefined) this.postings.set(term, (list = new Map()));
+      list.set(ordinal, tf);
+    }
+    this.unitTerms[ordinal] = [...counts.keys()];
+    this.lengths[ordinal] = Math.max(1, terms.length);
+    const total = this.layerTotals.get(unit.layer) ?? { count: 0, length: 0 };
+    this.layerTotals.set(unit.layer, { count: total.count + 1, length: total.length + (this.lengths[ordinal] ?? 1) });
+    this.live += 1;
+    return ordinal;
+  }
+
+  remove(ordinal: number): void {
+    const unit = this.units[ordinal];
+    if (unit === undefined) return;
+    for (const term of this.unitTerms[ordinal] ?? []) {
+      const list = this.postings.get(term);
+      list?.delete(ordinal);
+      if (list?.size === 0) this.postings.delete(term);
+    }
+    const total = this.layerTotals.get(unit.layer);
+    if (total !== undefined) this.layerTotals.set(unit.layer, { count: total.count - 1, length: total.length - (this.lengths[ordinal] ?? 1) });
+    this.units[ordinal] = undefined;
+    this.unitTerms[ordinal] = undefined;
+    this.live -= 1;
+  }
+
+  get size(): number {
+    return this.live;
+  }
+
+  /** 一个词有多稀有：ln(1 + (N − df + 0.5)/(df + 0.5))。 */
+  idf(term: string): number {
+    const df = this.postings.get(term)?.size ?? 0;
+    return Math.log(1 + (this.live - df + 0.5) / (df + 0.5));
+  }
+
+  df(term: string): number {
+    return this.postings.get(term)?.size ?? 0;
+  }
+
+  /**
+   * 给查询词打分：返回 单位序号 → { BM25 分, 命中了哪些查询词 }。
+   * terms 去重后传入。
+   */
+  score(terms: readonly string[]): Map<number, { score: number; matched: Set<string> }> {
+    const result = new Map<number, { score: number; matched: Set<string> }>();
+    for (const term of terms) {
+      const list = this.postings.get(term);
+      if (list === undefined) continue;
+      const idf = this.idf(term);
+      for (const [ordinal, tf] of list) {
+        const unit = this.units[ordinal];
+        if (unit === undefined) continue;
+        const total = this.layerTotals.get(unit.layer);
+        const average = total === undefined || total.count === 0 ? 1 : total.length / total.count;
+        const length = this.lengths[ordinal] ?? 1;
+        const part = (idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * length) / average));
+        let entry = result.get(ordinal);
+        if (entry === undefined) result.set(ordinal, (entry = { score: 0, matched: new Set() }));
+        entry.score += part;
+        entry.matched.add(term);
+      }
+    }
+    return result;
+  }
+}
