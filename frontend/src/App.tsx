@@ -79,9 +79,9 @@ export default function App() {
           </button>
           <span className={cn("overflow-hidden whitespace-nowrap text-body font-semibold transition-opacity", GLIDE, rail ? "opacity-0" : "opacity-100")}>Info Spring</span>
         </div>
-        <button onClick={() => setSearchOpen(true)} title={rail ? "搜索记录" : undefined} className="mb-3 flex h-9 items-center gap-3 rounded-md border bg-card px-[11px] text-list text-muted-foreground hover:text-foreground">
+        <button onClick={() => setSearchOpen(true)} title={rail ? "搜索" : undefined} className="mb-3 flex h-9 items-center gap-3 rounded-md border bg-card px-[11px] text-list text-muted-foreground hover:text-foreground">
           <Search className="size-4 shrink-0" />
-          {label("搜索记录")}
+          {label("搜索")}
         </button>
         {PAGES.filter((p) => p.placement === "main").map(navButton)}
         <div className="flex-1" />
