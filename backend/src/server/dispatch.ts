@@ -38,7 +38,8 @@ export function dispatch(library: Library, call: Call): DispatchResult {
   const sessionRun = call.reviewSession ? library.ledger.getRun(call.reviewSession) : null;
   const reviewSession = call.reviewSession && sessionRun !== null && sessionRun.finished_seq === null ? call.reviewSession : null;
   const ctx: OpContext = { library, actor: call.actor, at: call.at, entry: call.entry, reviewSession };
-  const agent = call.actor.startsWith("agent:") && call.actor.length > "agent:".length;
+  // 模型名不能空（`agent:` 或 `agent:#窗口` 都算没配置）
+  const agent = /^agent:[^#]/u.test(call.actor);
   const user = call.actor === "user";
   let handler: OpHandler | undefined = readOps[call.op];
   if (handler === undefined && agentOps[call.op] !== undefined) {

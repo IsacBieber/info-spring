@@ -9,7 +9,7 @@ import type { NewEvent, StoredEvent } from "../../../shared/schema/events";
 import type { ErrorDetail } from "../../../shared/schema/requests";
 import type { DiffPart } from "../../../shared/diff";
 import { errorDetail } from "../rules/registry";
-import type { OpContext } from "./context";
+import { actorName, type OpContext } from "./context";
 import { fidelityOf, involvesUser, plannedFromEvent, recheck } from "./propose";
 import { dependenciesOf, isOpen, loadQueue, statusOf, type InnerEvent, type Proposal, type ProposalStatus, type Queue } from "./proposals";
 import { status as runStatus } from "./review";
@@ -348,7 +348,7 @@ function describeClosure(ctx: OpContext, seqs: readonly number[], events: Readon
   for (const [via, list] of byVia) items.push({ kind: "接受的改动", seqs: list, text: `你接受的“${loaded.byId.get(via)?.summary ?? via}”` });
   for (const [callId, list] of byCall) {
     const first = events.get(list[0] ?? -1);
-    items.push({ kind: "Agent 的写入", seqs: list, text: `${first?.actor ?? "Agent"} 在 ${first?.at ?? ""} 的写入（${list.length} 条，调用 ${callId}）` });
+    items.push({ kind: "Agent 的写入", seqs: list, text: `${first === undefined ? "Agent" : actorName(first.actor)} 在 ${first?.at ?? ""} 的写入（${list.length} 条，调用 ${callId}）` });
   }
   return items;
 }

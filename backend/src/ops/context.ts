@@ -8,12 +8,21 @@ export type Entry = "mcp" | "cli" | "web" | "test";
 
 export interface OpContext {
   readonly library: Library;
-  /** `user`，或 `agent:<模型名>`。由入口决定，不从请求里读。 */
+  /** `user`，或 `agent:<模型名>#<窗口>`（测试里常省掉窗口）。由入口决定，不从请求里读。 */
   readonly actor: string;
   readonly at: string;
   readonly entry: Entry;
   /** B12：这个会话里有进行中的复核（MCP 连接记着）。 */
   readonly reviewSession?: string | null;
+}
+
+/** 给人看的执行者名字：你、模型名（不带窗口编号）。 */
+export function actorName(actor: string): string {
+  if (actor === "user") return "你";
+  if (!actor.startsWith("agent:")) return actor;
+  const name = actor.slice("agent:".length);
+  const hash = name.indexOf("#");
+  return hash < 0 ? name : name.slice(0, hash);
 }
 
 /** 读取令牌：记下“这次给你看了哪些记录、各是哪个语义版本”（B4、B5）。 */

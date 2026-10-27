@@ -58,7 +58,7 @@ export function Review() {
       </div>
 
       {loaded && total === 0 ? (
-        <p className="text-muted-foreground">还没有待评审的改动。让一个不是写这些记录的模型复核全库（在它的对话里说“复核一下 Info Spring”），它提出的改动会出现在这里。</p>
+        <p className="text-muted-foreground">还没有待评审的改动。新开一个 Agent 窗口说“复核一下 Info Spring”，它会自动查完全库，提出的改动出现在这里：接受就照做，拒绝就丢弃。</p>
       ) : (
         <div className="space-y-3">
           {groups.map((g) => (

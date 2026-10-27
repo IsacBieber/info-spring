@@ -12,7 +12,7 @@ import { commit } from "../../src/ops/write";
 import { SOURCE_TEXT, asStoredEvents } from "../support/scenario";
 import { asAgent, asUser, ctxOf, getRow, openTempStore } from "../support/helpers";
 
-const AUTHOR = "agent:writer";
+const AUTHOR = "agent:writer#w1";
 const REVIEWER = "agent:reviewer";
 const AT = "2026-10-26T12:00:00+08:00";
 const SOURCE2 = "实验一共跑了 20 次。只有在预热之后才收敛。冷启动没有测。";
@@ -221,7 +221,7 @@ describe("T-51 分块（P6）", () => {
 });
 
 describe("T-52 判断验收（F5–F7、F12）", () => {
-  test("缺一个方向、同一模型、令牌过时、没读过都被拒；全部查完才能结束", () => {
+  test("缺一个方向、同一窗口、令牌过时、没读过都被拒；全部查完才能结束", () => {
     const { store, cleanup } = setup();
     try {
       const runId = runReview(store);
@@ -234,7 +234,9 @@ describe("T-52 判断验收（F5–F7、F12）", () => {
       expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], judgments: [missingSentence] }).errors.map((item) => item.code)).toEqual(["AUDIT_INCOMPLETE"]);
       const missingKeyPoint = { ...full, key_points: [] };
       expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], judgments: [missingKeyPoint] }).errors.map((item) => item.code)).toEqual(["AUDIT_INCOMPLETE"]);
-      expect(submit(asAgent(store, AUTHOR), { run_id: runId, tokens: [first.token], judgments: [full] }).errors.map((item) => item.code)).toEqual(["SAME_MODEL"]);
+      expect(submit(asAgent(store, AUTHOR), { run_id: runId, tokens: [first.token], judgments: [full] }).errors.map((item) => item.code)).toEqual(["SAME_WINDOW"]);
+      // 同一个模型、另一个窗口：独立复核，不拦（这里只看有没有 SAME_WINDOW，令牌等其余检查照常）
+      expect(submit(asAgent(store, "agent:writer#w2"), { run_id: runId, tokens: [first.token], judgments: [full] }).errors.map((item) => item.code)).not.toContain("SAME_WINDOW");
       expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [tokenFor(store, ["B"])], judgments: [full] }).errors.map((item) => item.code)).toEqual(["NOT_READ"]);
       expect(finish(asAgent(store), runId).ok).toBe(false);
       // 读完之后又有人改了关系：语义版本变了，令牌过时

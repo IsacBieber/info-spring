@@ -4,7 +4,7 @@
  */
 import { ERRORS, isErrorCode } from "../../../shared/schema/errors";
 import { isRoot, type RecordState } from "../engine/state";
-import type { OpContext } from "./context";
+import { actorName, type OpContext } from "./context";
 import { loadQueue } from "./proposals";
 import { decisionOf, queue, timeline, type ProposalView, type TimelineRow } from "./queue";
 import { trustOf, type Trust } from "./read";
@@ -140,7 +140,7 @@ function aspectName(aspect: string): string {
 }
 
 function byName(actor: string): string {
-  return actor === "user" ? "你" : actor.startsWith("agent:") ? actor.slice("agent:".length) : actor;
+  return actorName(actor);
 }
 
 /** 这条记录经历过的事件（新的在前）。作废的不算。 */

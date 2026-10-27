@@ -193,10 +193,10 @@ export const ERRORS = {
     reason: "还有没查的记录（附列表）",
     next: "继续 `review_next`；要中途停就直接停，不用调 finish",
   },
-  SAME_MODEL: {
+  SAME_WINDOW: {
     kind: "拒绝",
-    reason: "你写的版本不能由你复核",
-    next: "停下，告诉用户需要换一个模型复核",
+    reason: "这一版是在本窗口写的，不能在同一个窗口里复核",
+    next: "这条的判断不要交，其余照交、继续查；最后在复核结果里说明这几条需要另开窗口复核",
   },
   NOT_SENTENCE_ALIGNED: {
     kind: "拒绝",

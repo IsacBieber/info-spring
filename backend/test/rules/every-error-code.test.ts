@@ -20,7 +20,7 @@ import { commit } from "../../src/ops/write";
 import { asAgent, asUser, ctxOf, openTempStore } from "../support/helpers";
 
 const AT = "2026-10-26T08:00:00+08:00";
-const WRITER = "agent:writer";
+const WRITER = "agent:writer#w1";
 const REVIEWER = "agent:reviewer";
 const SOURCE = "苹果香蕉都好吃。今天天气不错。苹果也可以做成派。";
 const NEW_SOURCE = "新的会议记录。会上说苹果很甜。";
@@ -250,7 +250,7 @@ const CASES: Readonly<Record<string, Case>> = {
       return { codes: errors.map((item) => item.code), details: errors };
     },
   },
-  SAME_MODEL: {
+  SAME_WINDOW: {
     setup: ({ store }) => reviewBlock(store, WRITER),
     trigger: ({ store }, prepared) => {
       const { runId, block } = prepared as { runId: string; block: BlockResult };

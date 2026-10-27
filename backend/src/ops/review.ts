@@ -273,7 +273,8 @@ function checkJudgment(ctx: OpContext, judgment: JudgmentInput, reads: ReadonlyM
   // F12：判断的那条记录必须带当前语义版本的读取令牌；判断针对的是当前内容版本
   if (reads.get(record.id) !== record.semantic || judgment.content_version !== record.content) return [errorDetail("STALE_READ", at, { record: record.id })];
   // F6：写这一版的模型，不能给这一版做复核判断
-  if (record.contentAuthor === ctx.actor) return [errorDetail("SAME_MODEL", at, { record: record.id })];
+  // F6：同一个窗口（同一段上下文）不能复核自己写的这一版；作者没带窗口编号就分不出来，不限制
+  if (record.contentAuthor.includes("#") && record.contentAuthor === ctx.actor) return [errorDetail("SAME_WINDOW", at, { record: record.id })];
   const errors: ErrorDetail[] = [];
   const missing = record.keyPoints.filter((keyPoint) => !judgment.key_points.some((entry) => entry.kp_id === keyPoint.kp_id));
   if (missing.length > 0) errors.push(errorDetail("AUDIT_INCOMPLETE", `${at}.key_points`, { missing: missing.map((keyPoint) => keyPoint.kp_id) }));
