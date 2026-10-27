@@ -5,6 +5,7 @@ import { zh } from "@blocknote/core/locales"
 import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
+import { toast } from "sonner"
 import { FOOT } from "@/components/PaneButtons"
 import { noteSchema } from "@/lib/noteSchema"
 import { op } from "@/lib/api"
@@ -15,6 +16,19 @@ import { useSettings } from "@/state/settings"
 import type { Ed } from "@/pages/notes/Toolbar"
 
 // 编辑器配色在 index.css 里直接引用全站令牌，这里只决定浅色还是深色
+
+// 粘贴或拖入的图片内嵌成 data URL：备份、导出、换机器都自带，不依赖服务端上传，
+// 也不会因为服务重启后口令变化而失效。单张上限 8MB。
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error ?? new Error("读取图片失败"))
+    reader.readAsDataURL(file)
+  })
+}
 
 // 从编辑器内容里数字数（中文按字、英文按词粗略计）
 function countChars(blocks: unknown[]): number {
@@ -46,7 +60,19 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   const inFlight = useRef(false)
 
   const initial = note.blocks.length ? (note.blocks as PartialBlock[]) : undefined
-  const editor = useCreateBlockNote({ schema: noteSchema, dictionary: zh, heading: { levels: [1, 2, 3, 4, 5, 6] }, initialContent: initial })
+  const editor = useCreateBlockNote({
+    schema: noteSchema,
+    dictionary: zh,
+    heading: { levels: [1, 2, 3, 4, 5, 6] },
+    initialContent: initial,
+    uploadFile: async (file: File) => {
+      if (file.size > MAX_IMAGE_BYTES) {
+        toast.error("图片太大（超过 8MB），先压缩一下再贴")
+        throw new Error("图片超过 8MB")
+      }
+      return await fileToDataUrl(file)
+    },
+  })
   const width = usePaperWidth()
   const [chars, setChars] = useState(() => countChars(editor.document))
 
