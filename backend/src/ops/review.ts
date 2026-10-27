@@ -375,6 +375,18 @@ export function status(ctx: OpContext, runId: string): StatusResult {
 }
 
 /** review finish：还有没查过的有效记录就拒绝结束，并列出剩下哪些（F12）。 */
+/**
+ * F4 暂停/结束本轮：不等查完也能结束这一轮。
+ * 进度不丢——每条记录的判断都记在账本里，下次 review_start 开新一轮时会跳过已判过的（F2、F3）。
+ */
+export function pause(ctx: OpContext, runId: string): { ok: true; run_id: string; remaining: number } | { ok: false; errors: ErrorDetail[] } {
+  const run = ctx.library.ledger.getRun(runId);
+  if (run === null || run.finished_seq !== null) return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
+  const current = status(ctx, runId);
+  ctx.library.ledger.finishRun(runId, ctx.library.state.seq);
+  return { ok: true, run_id: runId, remaining: current.remaining.length };
+}
+
 export function finish(ctx: OpContext, runId: string): { ok: true; run_id: string } | { ok: false; errors: ErrorDetail[] } {
   const run = ctx.library.ledger.getRun(runId);
   if (run === null || run.finished_seq !== null) return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };

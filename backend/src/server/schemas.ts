@@ -22,6 +22,7 @@ export const TOOL_INPUTS: Readonly<Record<string, z.ZodType>> = {
   review_submit: ReviewSubmitSchema.extend({ budget: z.number().int().positive().optional() }),
   review_status: RunId,
   review_finish: RunId,
+  review_pause: z.object({}).strict(),
   guide: z.object({ scene: z.enum(["开始", "工作", "接续", "复核"]) }).strict(),
 };
 

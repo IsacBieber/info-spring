@@ -7,7 +7,7 @@ import type { NewEvent } from "../../../shared/schema/events";
 import type { ProposalInput } from "../../../shared/schema/requests";
 import type { Library as Store } from "../../src/engine/library";
 import { acceptGroup, decide, queue, timeline, undo } from "../../src/ops/queue";
-import { checklist, finish, go, next, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
+import { checklist, finish, go, next, pause, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
 import { commit } from "../../src/ops/write";
 import { SOURCE_TEXT, asStoredEvents } from "../support/scenario";
 import { asAgent, asUser, ctxOf, getRow, openTempStore } from "../support/helpers";
@@ -99,6 +99,27 @@ describe("T-50 复核清单与续跑（F1–F4）", () => {
       expect(second.run?.run_id).toBe(first.run?.run_id ?? "");
       expect(second.run?.resumed).toBe(true);
       expect(status(asAgent(store), first.run?.run_id ?? "").total).toBe(5);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("暂停：没查完也能结束本轮，进度保留；再开一轮从没查的接着查", () => {
+    const { store, cleanup } = setup();
+    try {
+      const first = start(asAgent(store, REVIEWER), "全库");
+      const runId = first.run?.run_id ?? "";
+      const paused = pause(asAgent(store, REVIEWER), runId);
+      expect(paused.ok).toBe(true);
+      if (paused.ok) expect(paused.remaining).toBe(5);
+      // 结束后不再占着“未结束的复核”，写库的锁定随之解除
+      expect(store.ledger.activeRun()).toBeNull();
+      const again = start(asAgent(store, REVIEWER), "全库");
+      expect(again.run?.resumed).toBe(false);
+      expect(again.run?.run_id).not.toBe(runId);
+      // 暂停过的那一轮也不能再 finish 或被重复暂停
+      expect(pause(asAgent(store, REVIEWER), runId).ok).toBe(false);
+      expect(finish(asAgent(store, REVIEWER), runId).ok).toBe(false);
     } finally {
       cleanup();
     }

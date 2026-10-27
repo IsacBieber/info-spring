@@ -34,7 +34,10 @@ function refuse(reason: string, next: string | null): DispatchResult {
 }
 
 export function dispatch(library: Library, call: Call): DispatchResult {
-  const ctx: OpContext = { library, actor: call.actor, at: call.at, entry: call.entry, reviewSession: call.reviewSession ?? null };
+  // 复核会话可能已经在网页上被手动结束：只有这一轮还没结束，才算“复核中”（B12）
+  const sessionRun = call.reviewSession ? library.ledger.getRun(call.reviewSession) : null;
+  const reviewSession = call.reviewSession && sessionRun !== null && sessionRun.finished_seq === null ? call.reviewSession : null;
+  const ctx: OpContext = { library, actor: call.actor, at: call.at, entry: call.entry, reviewSession };
   const agent = call.actor.startsWith("agent:") && call.actor.length > "agent:".length;
   const user = call.actor === "user";
   let handler: OpHandler | undefined = readOps[call.op];

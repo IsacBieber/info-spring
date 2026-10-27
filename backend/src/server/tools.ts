@@ -23,6 +23,7 @@ export const TOOLS: readonly ToolDef[] = [
   { name: "review_submit", description: "交回这一块记录的复核判断和提出的改动，可同时取下一块。" },
   { name: "review_status", description: "复核进度：已查、共几条、剩哪些。" },
   { name: "review_finish", description: "结束复核。没查完会被拒，并列出剩下的。" },
+  { name: "review_pause", description: "暂停本轮复核：退出复核会话、进度保留（判断都已记账），下次 review_start 接着没查的继续。用户要你暂停、或你要回头改库时调它。" },
   { name: "guide", description: "取某个场景的完整做法：开始、工作、接续、复核。忘了流程、或上下文里找不到之前给过的说明时调它。" },
 ];
 
@@ -109,7 +110,7 @@ export const SCENE_TEXT: Readonly<Record<Scene, string>> = {
    - 附理由和原文引文；
    - 改不了的事实问题，提一条“需要用户看”。
 5. 走法建议（不是强制）：从根一级一级往下；近处看全文，远处看摘要；需要时随时去旁支查证。
-6. 全部查完后 review_finish。中途停下没关系，下次 review_start 会接着这一次。
+6. 全部查完后 review_finish。中途要停（用户让你暂停，或你要回头改库）就调 review_pause：退出本轮、进度保留，下次 review_start 接着没查的继续。
 
 不要：没看原文就判“一致”；为了快批量判“一致”；引文不逐字复制。`,
 };

@@ -73,6 +73,13 @@ export function Review() {
 // 复核时间线：每次复核一行，新的在上；全部处理完的旧轮次收成一行
 function Timeline({ runs }: { runs: ReviewRun[] }) {
   const [showOld, setShowOld] = useState(false)
+  const { refresh } = useData()
+  const endRun = async (r: ReviewRun) => {
+    if (!window.confirm(`结束这次复核？已查的 ${r.checked} / ${r.total} 条判断都会保留，下次复核从没查过的接着查。`)) return
+    await op("review_end", { run_id: r.run_id })
+    await refresh()
+    toast.success("这一轮复核已结束，进度保留")
+  }
   const active = runs.filter((r, i) => i === 0 || !r.finished || r.pending > 0)
   const old = runs.filter((r) => !active.includes(r))
   const row = (r: ReviewRun) => (
@@ -82,7 +89,12 @@ function Timeline({ runs }: { runs: ReviewRun[] }) {
         {r.finished ? "已结束" : "未结束"}，已查 {r.checked} / {r.total}
         {!r.finished && `，最后活动 ${clock(r.last_activity)}`}
       </span>
-      <span className="ml-auto text-body tabular-nums">提出 {r.proposals} 处，待处理 {r.pending}</span>
+      <span className={cn("text-body tabular-nums", !r.finished && "ml-auto")}>提出 {r.proposals} 处，待处理 {r.pending}</span>
+      {!r.finished && (
+        <Button size="sm" variant="outline" className="h-7 px-2 text-meta" title="结束这一轮复核；已查的判断保留，下次接着查" onClick={() => void endRun(r)}>
+          结束本轮
+        </Button>
+      )}
     </li>
   )
   return (

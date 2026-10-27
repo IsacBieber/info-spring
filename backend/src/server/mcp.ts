@@ -64,7 +64,7 @@ export class McpConnection {
       const runId = (result.result as { run?: { run_id?: unknown } } | undefined)?.run?.run_id;
       if (typeof runId === "string") this.reviewing = runId;
     }
-    if (name === "review_finish" && (result.result as { ok?: unknown } | undefined)?.ok === true) this.reviewing = null;
+    if ((name === "review_finish" || name === "review_pause") && (result.result as { ok?: unknown } | undefined)?.ok === true) this.reviewing = null;
     const scene = name === "commit" && hasTreeQuestion(result.result) ? "开始" : sceneOfTool(name);
     return scene === null ? { ok: true, result: result.result } : { ok: true, result: result.result, guide: this.guideFor(scene) };
   }
