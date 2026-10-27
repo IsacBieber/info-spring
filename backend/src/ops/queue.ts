@@ -5,7 +5,7 @@
  * 撤回 = 回滚（G18）：让那次接受带进来的事件作废，内存从作废点前的快照重算；之后有事件依赖它们时，
  * 列出“需一起撤回”的清单，确认时清单必须和重算的一致才执行。
  */
-import type { NewEvent, StoredEvent } from "../../../shared/schema/events";
+import type { NewEvent, ReviewGoal, StoredEvent } from "../../../shared/schema/events";
 import type { ErrorDetail } from "../../../shared/schema/requests";
 import type { DiffPart } from "../../../shared/diff";
 import { errorDetail } from "../rules/registry";
@@ -35,6 +35,8 @@ export interface ProposalView {
   readonly reason: string;
   readonly cites: ReadonlyArray<{ source_id: string; quote: string }>;
   readonly submitter: string;
+  /** 提出它的复核目标。 */
+  readonly goal: ReviewGoal;
   /** 文字修订：逐组差异与含义差异（“数字变了：20 → 16.7”）。 */
   readonly check: { readonly kind: "文字润色" | "含义变动"; readonly findings: string[]; readonly diff: DiffPart[][] } | null;
   readonly before: string | null;
@@ -81,6 +83,7 @@ function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView 
     reason: proposal.reason,
     cites: proposal.cites,
     submitter: proposal.submitter,
+    goal: proposal.goal,
     check: fidelity === null ? null : { kind: fidelity.kind, findings: fidelity.findings.map((finding) => finding.message), diff: fidelity.groups.map((group) => group.diff) },
     before: proposal.before,
     after: proposal.after,
@@ -399,6 +402,8 @@ export interface TimelineRow {
   readonly last_activity: string;
   readonly proposals: number;
   readonly pending: number;
+  /** 这一轮选的目标和各自的进度。 */
+  readonly goals: Array<{ goal: ReviewGoal; checked: number; total: number }>;
 }
 
 /** 复核时间线（R13）：每次复核一行，新的在上。 */
@@ -419,6 +424,7 @@ export function timeline(ctx: OpContext, loaded = loadQueue(ctx.library.state), 
       last_activity: lastProposal?.at ?? run.at,
       proposals: runViews.length,
       pending: runViews.filter((view) => isOpen(view.status)).length,
+      goals: current.goals.map((item) => ({ goal: item.goal, checked: item.checked, total: item.total })),
     });
   }
   return rows.sort((left, right) => right.started_seq - left.started_seq);

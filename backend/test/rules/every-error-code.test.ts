@@ -101,7 +101,7 @@ function snapshot(store: Store): string {
 
 /** 复核用：开一次复核，取一块。 */
 function reviewBlock(store: Store, actor = REVIEWER): { runId: string; block: BlockResult } {
-  const run = start(asAgent(store, actor), "全库");
+  const run = start(asAgent(store, actor), "全库", ["可信"]);
   const runId = run.run?.run_id ?? "";
   const result = next(asAgent(store), runId, 100_000);
   if ("ok" in result) throw new Error("取块失败");
@@ -250,6 +250,21 @@ const CASES: Readonly<Record<string, Case>> = {
       return { codes: errors.map((item) => item.code), details: errors };
     },
   },
+  REVIEW_OP_NOT_IN_GOAL: {
+    setup: ({ store }) => {
+      // 好找目标只能改文字：提一个移动
+      const runId = start(asAgent(store, REVIEWER), "全库", ["好找"]).run?.run_id ?? "";
+      const result = next(asAgent(store), runId, 100_000);
+      if ("ok" in result) throw new Error("取块失败");
+      return { runId, block: result };
+    },
+    trigger: ({ store }, prepared) => {
+      const { runId, block } = prepared as { runId: string; block: BlockResult };
+      const target = block.block[0]?.record_id ?? "";
+      const move: ProposalInput = { op: { op: "move", target, parent: null }, summary: "挪到顶层", reason: "试试", cites: [] };
+      return submitOutcome(store, runId, { tokens: [block.token], seen: [target], proposals: [move] });
+    },
+  },
   SAME_WINDOW: {
     setup: ({ store }) => reviewBlock(store, WRITER),
     trigger: ({ store }, prepared) => {
@@ -261,7 +276,7 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   NOT_SENTENCE_ALIGNED: {
     extra: [{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "detail", value: "第一句。第二句。" } }],
-    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "" }),
+    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "" }),
     trigger: ({ store }, prepared) =>
       submitOutcome(store, String(prepared["runId"]), {
         tokens: [token(store, ["B"])],
@@ -270,12 +285,12 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   SUMMARY_MISMATCH: {
     extra: [{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "title", value: "跑了 20 次" } }],
-    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "" }),
+    setup: ({ store }) => ({ runId: start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "" }),
     trigger: ({ store }, prepared) => submitOutcome(store, String(prepared["runId"]), { tokens: [token(store, ["B"])], proposals: [proposal("B", "跑了 16 次", { summary: "改了次数" })] }),
   },
   REJECTED_BEFORE: {
     setup: ({ store }) => {
-      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const runId = start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "";
       const first = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       decide(asUser(store), first.proposals[0] ?? "", "拒绝", { comment: "别改" });
       return { runId };
@@ -284,7 +299,7 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   PENDING_OVERLAP: {
     setup: ({ store }) => {
-      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const runId = start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "";
       submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       return { runId };
     },
@@ -293,7 +308,7 @@ const CASES: Readonly<Record<string, Case>> = {
   // 只在网页上出现的 4 个码（用户在评审页操作时）
   REVIEW_STALE: {
     setup: ({ store }) => {
-      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const runId = start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "";
       const proposed = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       store.appendEvents([{ type: "content_revised", actor: WRITER, at: AT, payload: { record_id: "B", aspect: "detail", value: "B 被直接改了。" } }]);
       return { id: proposed.proposals[0] ?? "" };
@@ -302,7 +317,7 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   DEP_NOT_ACCEPTED: {
     setup: ({ store }) => {
-      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const runId = start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "";
       const first = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       const second = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的别的标题", { overlap: { pending_id: first.proposals[0] ?? "", mode: "继续" } })] });
       return { id: second.proposals[0] ?? "" };
@@ -312,7 +327,7 @@ const CASES: Readonly<Record<string, Case>> = {
   GROUP_NOT_CLEAN: { trigger: ({ store }) => outcomeOf(acceptGroup(asUser(store), "文字润色")) },
   UNDO_BLOCKED: {
     setup: ({ store }) => {
-      const runId = start(asAgent(store, REVIEWER), "全库").run?.run_id ?? "";
+      const runId = start(asAgent(store, REVIEWER), "全库", ["可信"]).run?.run_id ?? "";
       const proposed = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [token(store, ["B"])], proposals: [proposal("B", "乙的标题")] });
       const accepted = decide(asUser(store), proposed.proposals[0] ?? "", "接受");
       commit(ctxOf(store, { entry: "cli", actor: WRITER, at: AT }), { token: token(store, ["B"]), ops: [{ op: "create", parent: "B", title: "乙下面的新记录", purpose: "补一条", key_points: [{ text: "补的结论" }], detail: "补的详细内容。" }] });

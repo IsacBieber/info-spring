@@ -144,11 +144,24 @@ export interface JudgmentRecordedPayload {
   readonly note: string;
 }
 
-/** 复核与评审事件（4 种）。M2 只保证能存能重放；派生在 M3/M7 处理。 */
+/** 复核目标（规则总表 F13）：可信＝对照原文查对错；好找＝看得懂、搜得到；好读成体系＝树的结构与去重。 */
+export const REVIEW_GOALS = ["可信", "好找", "好读成体系"] as const;
+export type ReviewGoal = (typeof REVIEW_GOALS)[number];
+
+/** 复核与评审事件（5 种）。 */
 export interface RunStartedPayload {
   readonly run_id: string;
   readonly scope: readonly string[] | "全库";
   readonly base_seq: number;
+  /** 这一轮要做的目标，按顺序做；旧的复核没有这个字段，按 ["可信"]。 */
+  readonly goals?: readonly ReviewGoal[];
+}
+
+/** 好找、好读成体系两个目标里“看过”的单位（记录，或树根）。 */
+export interface ReviewSeenPayload {
+  readonly run_id: string;
+  readonly goal: ReviewGoal;
+  readonly ids: readonly string[];
 }
 
 export interface ProposalSubmittedPayload {
@@ -163,6 +176,8 @@ export interface ProposalSubmittedPayload {
   readonly cites: readonly Cite[];
   readonly sentence_map?: readonly Record<string, unknown>[];
   readonly overlap?: Record<string, unknown>;
+  /** 提出它的复核目标；旧改动没有，按“可信”。 */
+  readonly goal?: ReviewGoal;
 }
 
 export interface ReviewDecidedPayload {
@@ -224,7 +239,7 @@ export interface FolderDeletedPayload {
   readonly folder_id: string;
 }
 
-/** 事件类型 → payload 的对照（事件与派生值 2.2–2.4 的 23 种，加删文件夹，共 24 种）。 */
+/** 事件类型 → payload 的对照（事件与派生值 2.2–2.4 的 23 种，加删文件夹、复核看过，共 25 种）。 */
 export interface EventPayloads {
   source_captured: SourceCapturedPayload;
   record_created: RecordCreatedPayload;
@@ -238,6 +253,7 @@ export interface EventPayloads {
   root_state_updated: RootStateUpdatedPayload;
   judgment_recorded: JudgmentRecordedPayload;
   run_started: RunStartedPayload;
+  review_seen: ReviewSeenPayload;
   proposal_submitted: ProposalSubmittedPayload;
   review_decided: ReviewDecidedPayload;
   review_undone: ReviewUndonePayload;
@@ -301,10 +317,11 @@ export const RECORD_EVENT_TYPES = [
   "judgment_recorded",
 ] as const satisfies readonly EventType[];
 
-/** 全部 24 种事件类型（事件与派生值 2.2–2.4，加删文件夹）。 */
+/** 全部 25 种事件类型（事件与派生值 2.2–2.4，加删文件夹、复核看过）。 */
 export const ALL_EVENT_TYPES = [
   ...RECORD_EVENT_TYPES,
   "run_started",
+  "review_seen",
   "proposal_submitted",
   "review_decided",
   "review_undone",

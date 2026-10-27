@@ -21,6 +21,8 @@ interface SnapshotData {
     readonly decisions: Array<EventOf<"review_decided">>;
     readonly undone: string[];
     readonly watch: Array<[string, Array<{ seq: number; via: string | null; position: boolean }>]>;
+    /** 目标、单位、看过时的序号；旧快照没有这一项。 */
+    readonly seen?: Array<[string, string, number]>;
   };
 }
 
@@ -40,6 +42,7 @@ export function serializeState(state: LibraryState): Uint8Array {
       decisions: state.review.decisions,
       undone: [...state.review.undone],
       watch: [...state.review.watch.entries()],
+      seen: [...state.review.seen.entries()].flatMap(([goal, byId]) => [...byId.entries()].map(([id, seq]): [string, string, number] => [goal, id, seq])),
     },
   };
   return gzipSync(Buffer.from(JSON.stringify(data), "utf8"));
@@ -84,6 +87,11 @@ export function restoreState(blob: Uint8Array, sourceText: (sourceId: string) =>
   state.review.decisions.push(...data.review.decisions);
   for (const id of data.review.undone) state.review.undone.add(id);
   for (const [id, changes] of data.review.watch) state.review.watch.set(id, changes);
+  for (const [goal, id, seq] of data.review.seen ?? []) {
+    let byId = state.review.seen.get(goal);
+    if (byId === undefined) state.review.seen.set(goal, (byId = new Map()));
+    byId.set(id, seq);
+  }
   if (options.deferTextIndexes !== true) buildTextIndexes(state);
   return state;
 }

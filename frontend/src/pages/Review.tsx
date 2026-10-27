@@ -75,7 +75,7 @@ function Timeline({ runs }: { runs: ReviewRun[] }) {
   const [showOld, setShowOld] = useState(false)
   const { refresh } = useData()
   const endRun = async (r: ReviewRun) => {
-    if (!window.confirm(`结束这次复核？已查的 ${r.checked} / ${r.total} 条判断都会保留，下次复核从没查过的接着查。`)) return
+    if (!window.confirm(`结束这次复核？已查的部分都会保留，下次复核从没查过的接着查。`)) return
     await op("review_end", { run_id: r.run_id })
     await refresh()
     toast.success("这一轮复核已结束，进度保留")
@@ -86,7 +86,7 @@ function Timeline({ runs }: { runs: ReviewRun[] }) {
     <li key={r.run_id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5">
       <span className="font-medium">{monthDay(r.started_at)}开始</span>
       <span className="text-body text-muted-foreground">
-        {r.finished ? "已结束" : "未结束"}，已查 {r.checked} / {r.total}
+        {r.finished ? "已结束" : "未结束"}，{r.goals.map((g) => `${g.goal} ${g.checked}/${g.total}${g.goal === "好读成体系" ? " 棵" : " 条"}`).join("，")}
         {!r.finished && `，最后活动 ${clock(r.last_activity)}`}
       </span>
       <span className={cn("text-body tabular-nums", !r.finished && "ml-auto")}>提出 {r.proposals} 处，待处理 {r.pending}</span>
@@ -228,6 +228,7 @@ function ChangeRow({ p, runLabel }: { p: Proposal; runLabel?: string }) {
               <span className="inline-flex items-center gap-1 text-muted-foreground"><Check className="size-4" />检查通过</span>
             ) : null}
             <span className="text-meta text-muted-foreground">{p.target_title || titleOf(p.target)}</span>
+            <span className="rounded border px-1 text-meta text-muted-foreground" title="提出它的复核目标">{p.goal}</span>
             {runLabel && <span className="text-meta text-muted-foreground">{monthDay(runLabel)}复核</span>}
           </div>
         </div>

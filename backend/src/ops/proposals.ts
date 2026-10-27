@@ -3,6 +3,7 @@
  * 状态、依赖每次现算，永远反映当前库，不存任何判定结果。
  */
 import type { EventOf } from "../../../shared/schema/event-schemas";
+import type { ReviewGoal } from "../../../shared/schema/events";
 import { changeFingerprint } from "../../../shared/text";
 import type { LibraryState } from "../engine/state";
 
@@ -31,6 +32,8 @@ export interface Proposal {
   readonly after: string | null;
   readonly aspect: string;
   readonly fingerprint: string;
+  /** 提出它的复核目标（旧改动没有，按“可信”）。 */
+  readonly goal: ReviewGoal;
 }
 
 export interface Decision {
@@ -126,6 +129,7 @@ function toProposal(event: EventOf<"proposal_submitted">): Proposal {
     after: payload.after ?? null,
     aspect: aspectOf(first),
     fingerprint: proposalFingerprint(payload.target, first),
+    goal: payload.goal ?? "可信",
   };
 }
 

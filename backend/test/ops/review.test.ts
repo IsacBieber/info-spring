@@ -7,7 +7,7 @@ import type { NewEvent } from "../../../shared/schema/events";
 import type { ProposalInput } from "../../../shared/schema/requests";
 import type { Library as Store } from "../../src/engine/library";
 import { acceptGroup, decide, queue, timeline, undo } from "../../src/ops/queue";
-import { checklist, finish, go, next, pause, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
+import { checklist, finish, go, goalsOf, next, pause, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
 import { commit } from "../../src/ops/write";
 import { SOURCE_TEXT, asStoredEvents } from "../support/scenario";
 import { asAgent, asUser, ctxOf, getRow, openTempStore } from "../support/helpers";
@@ -68,7 +68,7 @@ function judgmentFor(view: BlockResult["block"][number]) {
 }
 
 function runReview(store: Store): string {
-  const started = start(asAgent(store, REVIEWER), "全库");
+  const started = start(asAgent(store, REVIEWER), "全库", ["可信"]);
   if (!started.ok || started.run === undefined) throw new Error("复核没开起来");
   return started.run.run_id;
 }
@@ -93,9 +93,9 @@ describe("T-50 复核清单与续跑（F1–F4）", () => {
     const { store, cleanup } = setup();
     try {
       expect(checklist(store.state)).toEqual(["R", "A", "A1", "B", "C"]);
-      const first = start(asAgent(store, REVIEWER), "全库");
+      const first = start(asAgent(store, REVIEWER), "全库", ["可信"]);
       expect(first.run?.resumed).toBe(false);
-      const second = start(asAgent(store, REVIEWER), "全库");
+      const second = start(asAgent(store, REVIEWER), "全库", ["可信"]);
       expect(second.run?.run_id).toBe(first.run?.run_id ?? "");
       expect(second.run?.resumed).toBe(true);
       expect(status(asAgent(store), first.run?.run_id ?? "").total).toBe(5);
@@ -107,14 +107,14 @@ describe("T-50 复核清单与续跑（F1–F4）", () => {
   test("暂停：没查完也能结束本轮，进度保留；再开一轮从没查的接着查", () => {
     const { store, cleanup } = setup();
     try {
-      const first = start(asAgent(store, REVIEWER), "全库");
+      const first = start(asAgent(store, REVIEWER), "全库", ["可信"]);
       const runId = first.run?.run_id ?? "";
       const paused = pause(asAgent(store, REVIEWER), runId);
       expect(paused.ok).toBe(true);
       if (paused.ok) expect(paused.remaining).toBe(5);
       // 结束后不再占着“未结束的复核”，写库的锁定随之解除
       expect(store.ledger.activeRun()).toBeNull();
-      const again = start(asAgent(store, REVIEWER), "全库");
+      const again = start(asAgent(store, REVIEWER), "全库", ["可信"]);
       expect(again.run?.resumed).toBe(false);
       expect(again.run?.run_id).not.toBe(runId);
       // 暂停过的那一轮也不能再 finish 或被重复暂停
@@ -606,6 +606,105 @@ describe("T-58 复核时间线（R13）", () => {
       expect(finish(asAgent(store), runId).ok).toBe(true);
       expect(timeline(asUser(store))[0]?.finished).toBe(true);
       void go;
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("T-59 复核目标（F13、F14）", () => {
+  /** 另一棵树，里面有一条和“实验记录”很像的记录（给“好读成体系”找疑似重复）。 */
+  const otherTree: NewEvent[] = [
+    { type: "record_created", actor: AUTHOR, at: AT, payload: { record_id: "R2", title: "另一个课题", purpose: "另一个课题的目的", key_points: [{ kp_id: "k1", text: "另一个结论" }], detail: "", parent_id: null, source_ids: [], root_state: { goal: "目标", progress: "进展", basis: [] } } },
+    { type: "record_created", actor: AUTHOR, at: AT, payload: { record_id: "X", title: "实验记录", purpose: "实验记录的目的", key_points: [{ kp_id: "k1", text: "实验又跑了一遍" }], detail: "", parent_id: "R2", source_ids: [] } },
+  ];
+
+  function started(store: Store, goals: Array<"可信" | "好找" | "好读成体系">): string {
+    const result = start(asAgent(store, REVIEWER), "全库", goals);
+    if (!result.ok || result.run === undefined) throw new Error("复核没开起来");
+    return result.run.run_id;
+  }
+
+  test("好找：块里不带原文、带写法提醒；只交 seen；只能改文字，不附引文也行", () => {
+    const { store, cleanup } = setup();
+    try {
+      const runId = started(store, ["好找"]);
+      const first = block(next(asAgent(store, REVIEWER), runId, 100_000));
+      expect(first.goal).toBe("好找");
+      expect(first.block.every((record) => record.sources.length === 0)).toBe(true);
+      expect(Object.keys(first.advice ?? {})).toContain("R");
+      const ids = first.block.map((record) => record.record_id);
+      // 交判断、提移动：都不是这个目标的事
+      expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], judgments: [judgmentFor(first.block[0]!)] }).errors.map((item) => item.code)).toEqual(["FORMAT_INVALID"]);
+      const move: ProposalInput = { op: { op: "move", target: "B", parent: "A" }, summary: "把乙挪到实验下", reason: "同一类", cites: [] };
+      expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], seen: ids, proposals: [move] }).errors.map((item) => item.code)).toEqual(["REVIEW_OP_NOT_IN_GOAL"]);
+      const rename: ProposalInput = { op: { op: "revise", target: "B", aspect: "title", value: "记录乙：乙的结论" }, summary: "把标题改成“记录乙：乙的结论”", reason: "标题写出结论方向，好搜", cites: [] };
+      const ok = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], seen: ids, proposals: [rename] });
+      expect(ok.errors).toEqual([]);
+      expect(ok.proposals.length).toBe(1);
+      expect(queue(asUser(store)).find((view) => view.proposal_id === ok.proposals[0])?.goal).toBe("好找");
+      expect(status(asAgent(store), runId).goals[0]).toMatchObject({ goal: "好找", checked: ids.length });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("好读成体系：一次一棵树的提纲，列出别的树里可能重复的；能提移动，不能改文字", () => {
+    const { store, cleanup } = setup();
+    try {
+      store.appendEvents(otherTree);
+      const runId = started(store, ["好读成体系"]);
+      const first = block(next(asAgent(store, REVIEWER), runId, 100_000));
+      expect(first.goal).toBe("好读成体系");
+      expect(first.outline?.map((node) => node.record_id)).toEqual(["R", "A", "A1", "B", "C"]);
+      expect(first.similar?.some((item) => item.record_id === "A" && item.like === "X")).toBe(true);
+      const rename: ProposalInput = { op: { op: "revise", target: "B", aspect: "title", value: "新标题" }, summary: "把标题改成“新标题”", reason: "好看", cites: [] };
+      expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], seen: ["R"], proposals: [rename] }).errors.map((item) => item.code)).toEqual(["REVIEW_OP_NOT_IN_GOAL"]);
+      const move: ProposalInput = { op: { op: "move", target: "B", parent: "A" }, summary: "把乙挪到实验下", reason: "乙是实验的一部分", cites: [] };
+      const ok = submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], seen: ["R"], proposals: [move] });
+      expect(ok.errors).toEqual([]);
+      // 下一块是另一棵树
+      expect(block(next(asAgent(store, REVIEWER), runId, 100_000)).outline?.[0]?.record_id).toBe("R2");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("三个目标按 可信 → 好找 → 好读成体系 的顺序做，全部做完才能结束", () => {
+    const { store, cleanup } = setup();
+    try {
+      const runId = started(store, ["好读成体系", "可信", "好找"]);
+      expect(goalsOf(store.state, runId)).toEqual(["可信", "好找", "好读成体系"]);
+      expect(block(next(asAgent(store, REVIEWER), runId, 100_000)).goal).toBe("可信");
+      expect(status(asAgent(store), runId).goals.map((item) => item.goal)).toEqual(["可信", "好找", "好读成体系"]);
+      expect(finish(asAgent(store), runId).ok).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("看过跨轮有效：暂停后开新一轮不用重看；之后被改过的才要重看", () => {
+    const { store, cleanup } = setup();
+    try {
+      const runId = started(store, ["好找"]);
+      const first = block(next(asAgent(store, REVIEWER), runId, 100_000));
+      const ids = first.block.map((record) => record.record_id);
+      expect(submit(asAgent(store, REVIEWER), { run_id: runId, tokens: [first.token], seen: ids }).errors).toEqual([]);
+      expect(pause(asAgent(store), runId).ok).toBe(true);
+      // 改一条记录的标题
+      store.appendEvents([{ type: "content_revised", actor: AUTHOR, at: AT, payload: { record_id: "B", aspect: "title", value: "记录乙（改过）" } }]);
+      const again = started(store, ["好找"]);
+      expect(status(asAgent(store), again).goals[0]?.remaining).toEqual(["B"]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("旧的复核没写目标：按“可信”", () => {
+    const { store, cleanup } = setup();
+    try {
+      store.appendEvents([{ type: "run_started", actor: REVIEWER, at: AT, payload: { run_id: "run_old", scope: "全库", base_seq: 0 } }]);
+      expect(goalsOf(store.state, "run_old")).toEqual(["可信"]);
     } finally {
       cleanup();
     }

@@ -6,6 +6,7 @@
  * 写库前由程序换成正式编号（操作与接口 2.2）。
  */
 import { z } from "zod";
+import { REVIEW_GOALS } from "./events";
 
 export const CiteSchema = z
   .object({
@@ -220,6 +221,10 @@ export const ReviewSubmitSchema = z
     tokens: z.array(z.string().min(1)).min(1),
     judgments: z.array(JudgmentInputSchema).default([]),
     proposals: z.array(ProposalInputSchema).default([]),
+    /** 交的是哪个目标的块（F13）；不写就是本轮当前在做的目标。 */
+    goal: z.enum(REVIEW_GOALS).optional(),
+    /** 好找、好读成体系：这一块看过的单位（记录，或树根）。可信目标用 judgments，不用它。 */
+    seen: z.array(z.string().min(1)).default([]),
     /** 交回的同时取下一块（操作与接口 2.3）。 */
     next: z.boolean().default(false),
   })

@@ -430,6 +430,12 @@ export function apply(state: LibraryState, event: TypedEvent): void {
     case "run_started":
       state.review.runs.set(event.payload.run_id, event);
       break;
+    case "review_seen": {
+      let byId = state.review.seen.get(event.payload.goal);
+      if (byId === undefined) state.review.seen.set(event.payload.goal, (byId = new Map()));
+      for (const id of event.payload.ids) byId.set(id, seq);
+      break;
+    }
     case "proposal_submitted":
       state.review.proposals.set(event.payload.proposal_id, event);
       if (!state.review.watch.has(event.payload.target)) state.review.watch.set(event.payload.target, []);

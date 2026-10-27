@@ -64,6 +64,8 @@ export type Proposal = {
   reason: string
   cites: { source_id: string; quote: string }[]
   submitter: string
+  /** 提出它的复核目标。 */
+  goal: ReviewGoal
   check: { kind: "文字润色" | "含义变动"; findings: string[]; diff: DiffPart[][] } | null
   before: string | null
   after: string | null
@@ -80,7 +82,11 @@ export type ReviewRun = {
   last_activity: string
   proposals: number
   pending: number
+  /** 这一轮选的目标和各自的进度（好读成体系按树算）。 */
+  goals: { goal: ReviewGoal; checked: number; total: number }[]
 }
+
+export type ReviewGoal = "可信" | "好找" | "好读成体系"
 
 export type ReviewGroupInfo = { group: ReviewGroup; desc: string; key: boolean }
 

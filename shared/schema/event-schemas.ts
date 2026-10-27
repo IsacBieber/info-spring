@@ -5,7 +5,7 @@
  * 用宽松对象（多出来的字段原样保留）：事件只追加、永不改，以后加字段时旧事件照样能读。
  */
 import { z } from "zod";
-import type { EventType, StoredEvent } from "./events";
+import { REVIEW_GOALS, type EventType, type StoredEvent } from "./events";
 
 const Cite = z.object({ source_id: z.string(), quote: z.string() });
 const KeyPoint = z.looseObject({ kp_id: z.string(), text: z.string(), cite: Cite.optional() });
@@ -66,7 +66,8 @@ export const EVENT_SCHEMAS = {
     uncited: z.array(z.object({ sentence_no: z.number(), verdict: z.enum(["已覆盖", "不重要", "遗漏"]) })),
     note: z.string(),
   }),
-  run_started: z.looseObject({ run_id: z.string(), scope: z.union([z.array(z.string()), z.literal("全库")]), base_seq: z.number() }),
+  run_started: z.looseObject({ run_id: z.string(), scope: z.union([z.array(z.string()), z.literal("全库")]), base_seq: z.number(), goals: z.array(z.enum(REVIEW_GOALS)).optional() }),
+  review_seen: z.looseObject({ run_id: z.string(), goal: z.enum(REVIEW_GOALS), ids: z.array(z.string()) }),
   proposal_submitted: z.looseObject({
     proposal_id: z.string(),
     run_id: z.string(),
@@ -81,6 +82,7 @@ export const EVENT_SCHEMAS = {
     overlap: z.object({ pending_id: z.string(), mode: z.enum(["继续", "取代"]) }).optional(),
     before: z.string().optional(),
     after: z.string().optional(),
+    goal: z.enum(REVIEW_GOALS).optional(),
   }),
   review_decided: z.looseObject({
     proposal_id: z.string(),

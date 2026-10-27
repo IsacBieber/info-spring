@@ -8,6 +8,7 @@ import { acceptGroup, comments, decide, queue, timeline, undo, type DecideOption
 import { finish, go, next, pause, start, status, submit } from "../ops/review";
 import { commit } from "../ops/write";
 import { isOpen } from "../ops/proposals";
+import type { ReviewGoal } from "../../../shared/schema/events";
 
 /** 按 MCP 工具的参数格式解析（结构不对就抛错，dispatch 报 INTERNAL 前先由各操作自己的 zod 报 FORMAT_INVALID）。 */
 function parse<T>(tool: string, input: Record<string, unknown>): T {
@@ -39,7 +40,8 @@ export const agentOps: Readonly<Record<string, OpHandler>> = {
   commit: (ctx, input) => commit(ctx, input),
   review_start: (ctx, input) => {
     const scope = Array.isArray(input["scope"]) ? (input["scope"] as string[]) : "全库";
-    const started = start(ctx, scope);
+    const goals = Array.isArray(input["goals"]) ? (input["goals"] as ReviewGoal[]) : undefined;
+    const started = start(ctx, scope, goals);
     // F9：新一轮开始时，先交出队列里待处理的改动和你留过的意见
     return { ...started, pending: queue(ctx).filter((view) => isOpen(view.status)), comments: comments(ctx) };
   },

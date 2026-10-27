@@ -191,6 +191,11 @@ export interface ReviewState {
    * 只记有改动指向的记录，规模受改动数限制。position 为真表示移动（看位置版本），否则是语义变化。
    */
   readonly watch: Map<string, Array<{ seq: number; via: string | null; position: boolean }>>;
+  /**
+   * 好找、好读成体系目标里看过的单位：目标 → 记录或树根 → 最近一次看过的事件序号（F13）。
+   * 和可信的“查过”一样跨轮有效：单位在那之后又被改过，才算没看过。
+   */
+  readonly seen: Map<string, Map<string, number>>;
 }
 
 export interface LibraryState {
@@ -251,7 +256,7 @@ export function createState(): LibraryState {
     textIndexed: true,
     notes: new Map(),
     folders: new Map(),
-    review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set(), watch: new Map() },
+    review: { runs: new Map(), proposals: new Map(), decisions: [], undone: new Set(), watch: new Map(), seen: new Map() },
   };
 }
 

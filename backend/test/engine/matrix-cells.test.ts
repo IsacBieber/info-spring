@@ -351,7 +351,7 @@ describe("T-22 “问”“并”的格", () => {
   test("评审接受改动·自身：起始版本后被改过则并 ②（不能接受，需重新检查）", () => {
     const { store, cleanup } = commitWorld();
     try {
-      const run = start(asAgent(store, "agent:reviewer"), "全库");
+      const run = start(asAgent(store, "agent:reviewer"), "全库", ["可信"]);
       const runId = run.run?.run_id ?? "";
       const proposed = submit(asAgent(store, "agent:reviewer"), { run_id: runId, tokens: [token(store, ["S"])], proposals: [{ op: { op: "revise", target: "S", aspect: "title", value: "S 的新标题" }, summary: "改 S 的标题", reason: "更准确", cites: [{ source: "s1", quote: "今天天气不错" }] }] });
       expect(proposed.errors).toEqual([]);

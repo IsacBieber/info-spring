@@ -77,7 +77,7 @@ describe("M11 自检、备份与设置", () => {
     const { store, cleanup } = openTempStore();
     try {
       store.appendEvents(baseScenario());
-      const runId = start(asAgent(store)).run?.run_id ?? "";
+      const runId = start(asAgent(store), "全库", ["可信"]).run?.run_id ?? "";
       store.appendEvents([
         {
           type: "proposal_submitted",

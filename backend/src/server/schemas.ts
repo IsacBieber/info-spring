@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 import { CommitRequestSchema, ReviewSubmitSchema } from "../../../shared/schema/requests";
+import { REVIEW_GOALS } from "../../../shared/schema/events";
 
 const RunId = z.object({ run_id: z.string().min(1) }).strict();
 
@@ -16,7 +17,7 @@ export const TOOL_INPUTS: Readonly<Record<string, z.ZodType>> = {
   note: z.object({ id: z.string().optional() }).strict(),
   commit: CommitRequestSchema,
   queue: z.object({}).strict(),
-  review_start: z.object({ scope: z.array(z.string().min(1)).optional() }).strict(),
+  review_start: z.object({ scope: z.array(z.string().min(1)).optional(), goals: z.array(z.enum(REVIEW_GOALS)).min(1).optional() }).strict(),
   review_next: RunId.extend({ budget: z.number().int().positive().optional() }),
   review_go: z.object({ record_id: z.string().min(1), run_id: z.string().optional() }).strict(),
   review_submit: ReviewSubmitSchema.extend({ budget: z.number().int().positive().optional() }),

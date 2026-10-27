@@ -193,6 +193,11 @@ export const ERRORS = {
     reason: "还有没查的记录（附列表）",
     next: "继续 `review_next`；要中途停就直接停，不用调 finish",
   },
+  REVIEW_OP_NOT_IN_GOAL: {
+    kind: "拒绝",
+    reason: "这个复核目标下不能提这种改动（附目标和操作）",
+    next: "改成本目标允许的操作，或留到对应目标的复核里提",
+  },
   SAME_WINDOW: {
     kind: "拒绝",
     reason: "这一版是在本窗口写的，不能在同一个窗口里复核",

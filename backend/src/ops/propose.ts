@@ -6,7 +6,7 @@
  * 说明与改动一致（G4）、判重（G6）、拒绝过的改法（G7）、与待处理改动重叠（G9）。
  * 接受时：把改动里的事件还原成操作，按当前库再跑一遍规则表，不合法就不接受（库已经变了）。
  */
-import type { NewEvent } from "../../../shared/schema/events";
+import type { NewEvent, ReviewGoal } from "../../../shared/schema/events";
 import { CommitRequestSchema, type ErrorDetail, type ProposalInput } from "../../../shared/schema/requests";
 import { findQuote } from "../../../shared/text";
 import type { LibraryState } from "../engine/state";
@@ -68,7 +68,10 @@ export function submitProposals(input: {
   actor: string;
   at: string;
   proposals: readonly ProposalInput[];
+  /** 提出它的复核目标（F13）；不写按“可信”。 */
+  goal?: ReviewGoal;
 }): SubmitProposalsResult {
+  const goal = input.goal ?? "可信";
   const { library } = input;
   if (input.proposals.length === 0) return EMPTY;
   const state = library.state;
@@ -110,8 +113,8 @@ export function submitProposals(input: {
     const inner: InnerEvent = { type: first.type, payload: first.payload as unknown as Record<string, unknown> };
     const target = targetOf(op);
 
-    // G5：每处改动要附理由和可核验的引文
-    if (proposal.cites.length === 0) errors.push(errorDetail("CITE_REQUIRED", `${at}.cites`));
+    // G5：可信目标的改动要附可核验的引文；好找、好读成体系不改事实，引文可不附，附了照样核验
+    if (goal === "可信" && proposal.cites.length === 0) errors.push(errorDetail("CITE_REQUIRED", `${at}.cites`));
     proposal.cites.forEach((cite, citeIndex) => {
       const text = state.sources.get(cite.source)?.text;
       if (text === undefined) {
@@ -188,6 +191,7 @@ export function submitProposals(input: {
         ...(proposal.overlap === undefined ? {} : { overlap: proposal.overlap }),
         ...(before === null ? {} : { before }),
         ...(after === null ? {} : { after }),
+        goal,
       },
     });
   });

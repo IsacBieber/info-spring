@@ -6,13 +6,16 @@
  * - 分块（P6）：从先序里第一条未查的开始，按顺序装到再装一条就超预算为止。
  *   代价 = 块内每条的全文（含原文）+ 块外祖先的摘要（每个只算一次）。
  */
-import { JudgmentInputSchema, ReviewSubmitSchema, type ErrorDetail, type JudgmentInput } from "../../../shared/schema/requests";
+import { REVIEW_GOALS, type ReviewGoal } from "../../../shared/schema/events";
+import { JudgmentInputSchema, ReviewSubmitSchema, type ErrorDetail, type JudgmentInput, type ProposalInput } from "../../../shared/schema/requests";
 import { findQuote, sentenceSpans, textWidth } from "../../../shared/text";
 import { allRoots, childrenOf, isRoot, type KeyPoint, type LibraryState, type RecordState } from "../engine/state";
 import type { RunRow } from "../persist/ledger";
 import { errorDetail } from "../rules/registry";
 import { issueToken, type OpContext } from "./context";
 import { submitProposals } from "./propose";
+import { writingAdvice } from "../search/advice";
+import { searchIndexOf } from "../search/engine";
 
 function scopeOf(run: RunRow): readonly string[] | "全库" {
   return run.scope === "全库" ? "全库" : (JSON.parse(run.scope) as string[]);
@@ -54,22 +57,96 @@ export interface RunView {
   readonly base_seq: number;
   readonly finished: boolean;
   readonly resumed: boolean;
+  readonly goals: readonly ReviewGoal[];
+}
+
+/** 这一轮的目标（旧的复核没写，按“可信”）。 */
+export function goalsOf(state: LibraryState, runId: string): ReviewGoal[] {
+  const goals = state.review.runs.get(runId)?.payload.goals;
+  return goals === undefined || goals.length === 0 ? ["可信"] : [...goals];
+}
+
+/** 好读成体系的单位：范围里的每棵树（全库时还有游离记录所在的最高一级）。 */
+function treeUnits(state: LibraryState, scope: readonly string[] | "全库"): string[] {
+  const list = checklist(state, scope);
+  const inList = new Set(list);
+  return list.filter((id) => {
+    const parent = state.records.get(id)?.parent ?? null;
+    return parent === null || !inList.has(parent);
+  });
+}
+
+/** 一棵树里的有效记录（含根）。 */
+function treeIds(state: LibraryState, rootId: string): string[] {
+  const ids: string[] = [];
+  const stack = [rootId];
+  const visited = new Set<string>();
+  while (stack.length > 0) {
+    const id = stack.pop() ?? "";
+    if (visited.has(id)) continue;
+    visited.add(id);
+    if (state.records.get(id)?.valid !== true) continue;
+    ids.push(id);
+    for (const child of childrenOf(state, id)) stack.push(child.id);
+  }
+  return ids;
+}
+
+/** 某个目标在这一轮里的全部单位，和还没查的。 */
+function goalProgress(state: LibraryState, scope: readonly string[] | "全库", goal: ReviewGoal): { units: string[]; remaining: string[] } {
+  if (goal === "可信") {
+    const units = checklist(state, scope);
+    return { units, remaining: units.filter((id) => state.records.get(id)?.checked !== true) };
+  }
+  const units = goal === "好找" ? checklist(state, scope) : treeUnits(state, scope);
+  const seen = state.review.seen.get(goal) ?? new Map<string, number>();
+  // 和可信的“查过”一样跨轮有效：看过之后单位（好读成体系是整棵树里任一节点）又被改过，才要重看
+  const changedAt = (id: string): number => (goal === "好找" ? (state.records.get(id)?.lastSeq ?? 0) : Math.max(0, ...treeIds(state, id).map((node) => state.records.get(node)?.lastSeq ?? 0)));
+  return { units, remaining: units.filter((id) => (seen.get(id) ?? -1) < changedAt(id)) };
+}
+
+/** 本轮当前在做的目标：按顺序第一个还没查完的；全查完是 null。 */
+function currentGoal(state: LibraryState, runId: string, scope: readonly string[] | "全库"): ReviewGoal | null {
+  for (const goal of goalsOf(state, runId)) if (goalProgress(state, scope, goal).remaining.length > 0) return goal;
+  return null;
+}
+
+/** 各目标允许提的改动（F14）。 */
+const ALLOWED_OPS: Readonly<Record<ReviewGoal, ReadonlySet<string> | null>> = {
+  可信: null, // 全部
+  好找: new Set(["revise"]),
+  好读成体系: new Set(["move", "create", "supersede", "relate", "unrelate"]),
+};
+
+/** 好找只能改文字：标题、做什么、正文、某条结论的文字；不能增删结论、不能改依据。 */
+function textAspect(aspect: string): boolean {
+  return aspect === "title" || aspect === "purpose" || aspect === "detail" || /^key:[^:]+$/u.test(aspect);
+}
+
+function opOutsideGoal(goal: ReviewGoal, proposal: ProposalInput): boolean {
+  const allowed = ALLOWED_OPS[goal];
+  if (allowed === null) return false;
+  const op = proposal.op as { op: string; aspect?: string };
+  if (!allowed.has(op.op)) return true;
+  return goal === "好找" && !textAspect(op.aspect ?? "");
 }
 
 export type StartResult = { readonly ok: true; readonly run: RunView; readonly entry?: { roots: string[]; orphans: string[] } } | { readonly ok: false; readonly run?: undefined; readonly errors: ErrorDetail[] };
 
 /** review start：有未结束的就接着它（F4），否则新开一次。 */
-export function start(ctx: OpContext, scope: readonly string[] | "全库" = "全库"): StartResult {
+export function start(ctx: OpContext, scope: readonly string[] | "全库" = "全库", goals: readonly ReviewGoal[] = REVIEW_GOALS): StartResult {
   const { library } = ctx;
   const active = library.ledger.activeRun();
-  if (active !== null) return { ok: true, run: { run_id: active.run_id, scope: scopeOf(active), base_seq: active.base_seq, finished: false, resumed: true } };
+  if (active !== null) return { ok: true, run: { run_id: active.run_id, scope: scopeOf(active), base_seq: active.base_seq, finished: false, resumed: true, goals: goalsOf(library.state, active.run_id) } };
   if (scope !== "全库") {
     const missing = scope.filter((id) => !library.state.records.has(id));
     if (missing.length > 0) return { ok: false, errors: [errorDetail("NOT_FOUND", "scope", { records: missing })] };
   }
   const runId = `run_${library.nextRunSequence()}`;
   const baseSeq = library.state.seq;
-  library.write([{ type: "run_started", actor: ctx.actor, at: ctx.at, payload: { run_id: runId, scope: scope === "全库" ? "全库" : [...scope], base_seq: baseSeq } }], {
+  // 目标按固定顺序做：可信 → 好找 → 好读成体系（F13）
+  const ordered = REVIEW_GOALS.filter((goal) => goals.includes(goal));
+  library.write([{ type: "run_started", actor: ctx.actor, at: ctx.at, payload: { run_id: runId, scope: scope === "全库" ? "全库" : [...scope], base_seq: baseSeq, goals: ordered } }], {
     extra: (stored) => library.ledger.createRun({ runId, scope: scope === "全库" ? "全库" : JSON.stringify(scope), baseSeq, startedSeq: stored[0]?.seq ?? baseSeq }),
   });
   const list = checklist(library.state, scope);
@@ -79,7 +156,7 @@ export function start(ctx: OpContext, scope: readonly string[] | "全库" = "全
   });
   const rootIds = allRoots(library.state);
   const orphans = list.filter((id) => rootIds.get(id) === null);
-  return { ok: true, run: { run_id: runId, scope, base_seq: baseSeq, finished: false, resumed: false }, entry: { roots, orphans } };
+  return { ok: true, run: { run_id: runId, scope, base_seq: baseSeq, finished: false, resumed: false, goals: ordered }, entry: { roots, orphans } };
 }
 
 export interface BlockRecord {
@@ -109,9 +186,45 @@ export interface BlockResult {
   readonly ancestor_summaries: Summary[];
   readonly related_summaries: Summary[];
   readonly token: string;
+  /** 本轮所有目标里还没查的单位数（不含这一块）。 */
   readonly remaining: number;
   readonly done: boolean;
+  /** 这一块属于哪个目标；全查完是 null。 */
+  readonly goal: ReviewGoal | null;
+  /** 这个目标这一块要交什么。 */
+  readonly how: string;
+  /** 好找：每条记录写法上的问题（和归档时 prepare 的提醒同一套标准）。 */
+  readonly advice?: Record<string, string[]>;
+  /** 好读成体系：这一棵树的提纲（先序）。 */
+  readonly outline?: OutlineNode[];
+  /** 好读成体系：别的树里和这棵树的节点可能重复的记录。 */
+  readonly similar?: SimilarRecord[];
 }
+
+export interface OutlineNode {
+  readonly record_id: string;
+  readonly parent: string | null;
+  readonly depth: number;
+  readonly title: string;
+  readonly purpose: string;
+  readonly key_points: string[];
+  readonly children: number;
+}
+
+export interface SimilarRecord {
+  /** 这棵树里的节点。 */
+  readonly record_id: string;
+  /** 别的树里可能和它重复的记录。 */
+  readonly like: string;
+  readonly like_title: string;
+  readonly like_path: string[];
+}
+
+const HOW: Readonly<Record<ReviewGoal, string>> = {
+  可信: "对照原文逐条判断，在 judgments 里交；要改的在 proposals 里提（附原文引文）。",
+  好找: "看每条记录是否看得懂、搜得到（参照 advice）；要改的用 revise 只改文字、意思不变；这一块的记录全放进 seen。",
+  好读成体系: "看这棵树的分组和顺序是否按实际用途、有没有和别的树重复（参照 similar）；要改的用 move、create、supersede、relate；树根放进 seen。",
+};
 
 /** R7（F5 的“原文 → 记录”方向）：原文里没被这条记录的任何关键结论引用的句子，句号从 1 起。 */
 export function uncitedSentences(keyPoints: readonly KeyPoint[], sources: ReadonlyArray<{ source_id: string; text: string }>): BlockRecord["uncited_sentences"] {
@@ -127,8 +240,8 @@ export function uncitedSentences(keyPoints: readonly KeyPoint[], sources: Readon
   });
 }
 
-function blockRecord(state: LibraryState, record: RecordState): BlockRecord {
-  const sources = [...new Set(record.keyPoints.flatMap((keyPoint) => (keyPoint.cite === undefined ? [] : [keyPoint.cite.source_id])))].flatMap((id) => {
+function blockRecord(state: LibraryState, record: RecordState, withSources = true): BlockRecord {
+  const sources = !withSources ? [] : [...new Set(record.keyPoints.flatMap((keyPoint) => (keyPoint.cite === undefined ? [] : [keyPoint.cite.source_id])))].flatMap((id) => {
     const source = state.sources.get(id);
     return source === undefined ? [] : [{ source_id: id, locator: source.locator, text: source.text }];
   });
@@ -196,17 +309,25 @@ export function planBlock(order: readonly string[], full: (id: string) => number
   return block;
 }
 
-/** review next：取下一块。 */
+/** review next：取下一块。按本轮目标的顺序，先做完一个目标再做下一个（F13）。 */
 export function next(ctx: OpContext, runId: string, budget = 20_000): BlockResult | { ok: false; errors: ErrorDetail[] } {
   const state = ctx.library.state;
   const run = ctx.library.ledger.getRun(runId);
   if (run === null || run.finished_seq !== null) return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
-  const order = checklist(state, scopeOf(run)).filter((id) => state.records.get(id)?.checked !== true);
+  const scope = scopeOf(run);
+  const goal = currentGoal(state, runId, scope);
+  const totalRemaining = goalsOf(state, runId).reduce((sum, item) => sum + goalProgress(state, scope, item).remaining.length, 0);
+  if (goal === null) {
+    return { run_id: runId, block: [], ancestor_summaries: [], related_summaries: [], token: issueToken(ctx, []), remaining: 0, done: true, goal: null, how: "全部查完，调 review_finish。" };
+  }
+  if (goal === "好读成体系") return nextTree(ctx, runId, goalProgress(state, scope, goal).remaining[0] ?? "", totalRemaining);
+  const order = goalProgress(state, scope, goal).remaining;
+  const withSources = goal === "可信";
   const records = new Map<string, BlockRecord>();
   const recordOf = (id: string): BlockRecord | null => {
     const record = state.records.get(id);
     if (record === undefined) return null;
-    if (!records.has(id)) records.set(id, blockRecord(state, record));
+    if (!records.has(id)) records.set(id, blockRecord(state, record, withSources));
     return records.get(id) ?? null;
   };
   const summaryOf = (id: string): Summary | null => {
@@ -236,7 +357,18 @@ export function next(ctx: OpContext, runId: string, budget = 20_000): BlockResul
     }
   }
   for (const id of [...inBlock, ...ancestors]) related.delete(id);
-  const remaining = order.length - ids.length;
+  const remaining = totalRemaining - ids.length;
+  const advice =
+    goal !== "好找"
+      ? undefined
+      : Object.fromEntries(
+          ids.flatMap((id) => {
+            const record = state.records.get(id);
+            if (record === undefined) return [];
+            const items = writingAdvice({ title: record.title, purpose: record.purpose, key_points: record.keyPoints.map((keyPoint) => keyPoint.text) });
+            return items.length === 0 ? [] : [[id, items]];
+          }),
+        );
   return {
     run_id: runId,
     block: ids.flatMap((id) => recordOf(id) ?? []),
@@ -245,8 +377,54 @@ export function next(ctx: OpContext, runId: string, budget = 20_000): BlockResul
     token: issueToken(ctx, [...ids, ...ancestors, ...related]),
     remaining,
     done: remaining === 0,
+    goal,
+    how: HOW[goal],
+    ...(advice === undefined ? {} : { advice }),
   };
 }
+
+/** 好读成体系的一块：一整棵树的提纲，加上别的树里可能重复的记录。 */
+function nextTree(ctx: OpContext, runId: string, rootId: string, totalRemaining: number): BlockResult {
+  const state = ctx.library.state;
+  const outline: OutlineNode[] = [];
+  const visit = (id: string, depth: number): void => {
+    const record = state.records.get(id);
+    if (record === undefined || !record.valid) return;
+    const children = childrenOf(state, id).filter((child) => child.valid);
+    outline.push({ record_id: id, parent: record.parent, depth, title: record.title, purpose: record.purpose, key_points: record.keyPoints.map((keyPoint) => keyPoint.text), children: children.length });
+    for (const child of children) visit(child.id, depth + 1);
+  };
+  visit(rootId, 0);
+  const inTree = new Set(outline.map((node) => node.record_id));
+  const similar: SimilarRecord[] = [];
+  const index = searchIndexOf(ctx.library);
+  for (const node of outline) {
+    if (similar.length >= SIMILAR_MAX) break;
+    // 只用字面检索（复核在后台跑，不等按意思检索的查询向量）；取别的树里排前两名的
+    const hits = index.search(state, `${node.title} ${node.purpose}`, { limit: 6 }).hits.filter((hit) => hit.kind === "record" && hit.mode === "bigram" && !inTree.has(hit.id));
+    for (const hit of hits.slice(0, 2)) {
+      const like = state.records.get(hit.id);
+      if (like === undefined) continue;
+      similar.push({ record_id: node.record_id, like: hit.id, like_title: like.title, like_path: ancestorsOf(state, hit.id).reverse().map((id) => state.records.get(id)?.title ?? id) });
+    }
+  }
+  const remaining = totalRemaining - 1;
+  return {
+    run_id: runId,
+    block: [],
+    ancestor_summaries: [],
+    related_summaries: [],
+    token: issueToken(ctx, [...inTree, ...similar.map((item) => item.like)]),
+    remaining,
+    done: remaining === 0,
+    goal: "好读成体系",
+    how: HOW["好读成体系"],
+    outline,
+    similar,
+  };
+}
+
+const SIMILAR_MAX = 20;
 
 /** review go：单独看一条记录（它的全文 + 父和子的全文 + 更远祖先的摘要）。 */
 export function go(ctx: OpContext, recordId: string, runId = ""): { record: BlockRecord | null; nearby: BlockRecord[]; distant: Summary[]; token: string } {
@@ -322,10 +500,26 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
     if (tokenReads === null) return failure([errorDetail("NOT_READ", "tokens", { token, detail: "令牌不认识（可能是服务重启过）" })]);
     for (const read of tokenReads) reads.set(read.record_id, read.semantic_version);
   }
+  const scope = scopeOf(run);
+  const runGoals = goalsOf(library.state, input.run_id);
+  const goal = input.goal ?? currentGoal(library.state, input.run_id, scope) ?? runGoals[0] ?? "可信";
+  if (!runGoals.includes(goal)) return failure([errorDetail("FORMAT_INVALID", "goal", { detail: `这一轮的目标是 ${runGoals.join("、")}，没有“${goal}”` })]);
+  // 可信交判断；好找、好读成体系交“看过”（F13）
+  if (goal !== "可信" && input.judgments.length > 0) return failure([errorDetail("FORMAT_INVALID", "judgments", { detail: `“${goal}”目标不交判断，把看过的放进 seen` })]);
+  if (goal === "可信" && input.seen.length > 0) return failure([errorDetail("FORMAT_INVALID", "seen", { detail: "“可信”目标交 judgments，不用 seen" })]);
   const errors = input.judgments.flatMap((judgment, index) => checkJudgment(ctx, JudgmentInputSchema.parse(judgment), reads, index));
-  const proposals = submitProposals({ library, runId: input.run_id, tokenReads: reads, actor: ctx.actor, at: ctx.at, proposals: input.proposals });
-  errors.push(...proposals.errors);
+  const units = new Set(goalProgress(library.state, scope, goal).units);
+  input.seen.forEach((id, index) => {
+    if (!units.has(id)) errors.push(errorDetail("FORMAT_INVALID", `seen[${index}]`, { detail: `${id} 不是本轮“${goal}”要查的${goal === "好读成体系" ? "树" : "记录"}` }));
+    else if (!reads.has(id)) errors.push(errorDetail("NOT_READ", `seen[${index}]`, { record: id }));
+  });
+  // F14：各目标只能提自己范围内的改动
+  input.proposals.forEach((proposal, index) => {
+    if (opOutsideGoal(goal, proposal)) errors.push(errorDetail("REVIEW_OP_NOT_IN_GOAL", `proposals[${index}].op`, { goal, op: (proposal.op as { op: string }).op }));
+  });
   if (errors.length > 0) return failure(errors);
+  const proposals = submitProposals({ library, runId: input.run_id, tokenReads: reads, actor: ctx.actor, at: ctx.at, proposals: input.proposals, goal });
+  if (proposals.errors.length > 0) return failure(proposals.errors);
   library.write(
     [
       ...input.judgments.map((judgment) => ({
@@ -342,6 +536,7 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
           note: judgment.note ?? "",
         },
       })),
+      ...(input.seen.length === 0 ? [] : [{ type: "review_seen" as const, actor: ctx.actor, at: ctx.at, payload: { run_id: input.run_id, goal, ids: [...new Set(input.seen)] } }]),
       ...proposals.events,
     ],
     {
@@ -361,18 +556,31 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
 
 export interface StatusResult {
   readonly run_id: string;
+  /** 各目标合计。 */
   readonly checked: number;
   readonly total: number;
   readonly remaining: string[];
   readonly finished: boolean;
+  /** 各目标分别的进度（好读成体系的单位是树根）。 */
+  readonly goals: Array<{ goal: ReviewGoal; checked: number; total: number; remaining: string[] }>;
 }
 
 export function status(ctx: OpContext, runId: string): StatusResult {
   const run = ctx.library.ledger.getRun(runId);
-  if (run === null) return { run_id: runId, checked: 0, total: 0, remaining: [], finished: false };
-  const list = checklist(ctx.library.state, scopeOf(run));
-  const remaining = list.filter((id) => ctx.library.state.records.get(id)?.checked !== true);
-  return { run_id: runId, checked: list.length - remaining.length, total: list.length, remaining, finished: run.finished_seq !== null };
+  if (run === null) return { run_id: runId, checked: 0, total: 0, remaining: [], finished: false, goals: [] };
+  const state = ctx.library.state;
+  const goals = goalsOf(state, runId).map((goal) => {
+    const progress = goalProgress(state, scopeOf(run), goal);
+    return { goal, checked: progress.units.length - progress.remaining.length, total: progress.units.length, remaining: progress.remaining };
+  });
+  return {
+    run_id: runId,
+    checked: goals.reduce((sum, item) => sum + item.checked, 0),
+    total: goals.reduce((sum, item) => sum + item.total, 0),
+    remaining: [...new Set(goals.flatMap((item) => item.remaining))],
+    finished: run.finished_seq !== null,
+    goals,
+  };
 }
 
 /** review finish：还有没查过的有效记录就拒绝结束，并列出剩下哪些（F12）。 */
