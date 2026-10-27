@@ -39,6 +39,27 @@ function actualIndexes(state: LibraryState): Record<string, Array<[string, strin
 }
 
 describe("引擎的反向索引", () => {
+  test("普通修订按旧实现重建引文区间，连快照中的区间顺序也保持一致", () => {
+    const { store, cleanup } = openTempStore();
+    const at = "2026-10-27T00:00:00Z";
+    const actor = "agent:test";
+    try {
+      store.appendEvents([
+        { type: "source_captured", actor, at, payload: { source_id: "s", kind: "手动", locator: "测试", text: "苹果香蕉", previous_source_id: null } },
+        ...["r1", "r2"].map((id) => ({ type: "record_created" as const, actor, at, payload: { record_id: id, title: id, purpose: "测试", parent_id: null, detail: "内容", source_ids: ["s"], key_points: [{ kp_id: "k", text: "结论", cite: { source_id: "s", quote: "苹果" } }] } })),
+      ]);
+      expect([...store.state.quoteRanges.keys()]).toEqual(["r1:k", "r2:k"]);
+      for (const aspect of ["title", "purpose", "detail"]) {
+        store.appendEvents([{ type: "content_revised", actor, at, payload: { record_id: "r1", aspect, value: "修订" } }]);
+        expect([...store.state.quoteRanges.keys()]).toEqual(["r2:k", "r1:k"]);
+        expect([...store.state.rangesBySource.get("s")]).toEqual(["r2:k", "r1:k"]);
+      }
+      store.snapshot();
+      store.reload();
+      expect([...store.state.quoteRanges.keys()]).toEqual(["r2:k", "r1:k"]);
+    } finally { cleanup(); }
+  });
+
   test("普通文字修订保留引文位置；换引文、新增、删除、失败回滚及快照恢复仍正确", () => {
     const { store, cleanup } = openTempStore();
     const at = "2026-10-27T00:00:00Z";

@@ -10,7 +10,7 @@ import type { StoredEvent } from "../../../shared/schema/events";
 import { findQuote } from "../../../shared/text";
 import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "./matrix";
 import { updateEvidence } from "./evidence";
-import { indexedForm, isStart, reindex, type IndexedForm, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
+import { indexedForm, reindex, type IndexedForm, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
 
 function must(state: LibraryState, recordId: string): RecordState {
   const record = state.records.get(recordId);
@@ -319,8 +319,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       break;
     case "content_revised": {
       const record = must(state, event.payload.record_id);
-      const wasStart = isStart(record);
-      const before = event.payload.aspect.startsWith("key") ? citedSources(record) : null;
+      const before = citedSources(record);
       const text = textBefore(state, record);
       revise(record, event.payload.aspect, event.payload.value ?? null, event.actor);
       textAfter(state, record, text);
@@ -330,10 +329,9 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       record.contentVia = event.via;
       record.checked = event.via !== null; // E4：评审接受的复核改动算已查
       record.lastSeq = seq;
-      if (before !== null) reindexCites(state, record, before);
+      reindexCites(state, record, before);
       centers = [record.id];
-      // 支持边、有效性和矛盾数都没变：只有起点资格改变时才需要重建依据。
-      if (wasStart !== isStart(record)) evidenceChanged.add(record.id);
+      evidenceChanged.add(record.id);
       break;
     }
     case "record_moved": {
@@ -400,7 +398,6 @@ export function apply(state: LibraryState, event: TypedEvent): void {
     }
     case "root_state_updated": {
       const record = must(state, event.payload.record_id);
-      const wasStart = isStart(record);
       record.goal = event.payload.goal;
       record.progress = event.payload.progress;
       setBasis(state, record, event.payload.basis);
@@ -413,12 +410,11 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       record.checked = event.via !== null;
       record.lastSeq = seq;
       centers = [record.id];
-      if (wasStart !== isStart(record)) evidenceChanged.add(record.id);
+      evidenceChanged.add(record.id);
       break;
     }
     case "judgment_recorded": {
       const record = must(state, event.payload.record_id);
-      const wasStart = isStart(record);
       if (event.payload.content_version === record.content) {
         record.judgedVersion = event.payload.content_version;
         record.verdict = event.payload.verdict;
@@ -428,7 +424,7 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       }
       record.lastSeq = seq;
       centers = [record.id];
-      if (wasStart !== isStart(record)) evidenceChanged.add(record.id);
+      evidenceChanged.add(record.id);
       break;
     }
     case "run_started":

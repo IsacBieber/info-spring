@@ -18,8 +18,22 @@ function setEvidence(state: LibraryState, recordId: string, has: boolean, parent
 }
 
 export function updateEvidence(state: LibraryState, changed: Iterable<string>): void {
-  const affected = new Set<string>();
   const stack = [...changed];
+  if (stack.length === 1) {
+    const record = state.records.get(stack[0] ?? "");
+    // 单个未获依据的叶子，既不是起点，也没有可用的依据入口：旧算法只会再次写入 false/null。
+    // 只省略这个确实不改状态的分支；已有依据的记录仍重建，保留原来的父指针选择和更新顺序。
+    if (record?.evidence === false && record.evidenceParent === null && !isStart(record) && state.evidenceChildren.get(record.id).size === 0) {
+      let hasEntry = false;
+      for (const relationId of state.supportIn.get(record.id)) {
+        const from = state.relations.get(relationId)?.from;
+        const source = from === undefined ? undefined : state.records.get(from);
+        if (source?.evidence === true && isUsable(source)) { hasEntry = true; break; }
+      }
+      if (!hasEntry) return;
+    }
+  }
+  const affected = new Set<string>();
   while (stack.length > 0) {
     const id = stack.pop();
     if (id === undefined || affected.has(id) || !state.records.has(id)) continue;

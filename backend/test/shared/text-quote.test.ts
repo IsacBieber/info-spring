@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { findQuote, normalizeText } from "../../../shared/text";
 import { makeRandom } from "../support/scenario";
+import { referenceFindQuote } from "../support/quote-reference";
+
+function words(alphabet: readonly string[], maxLength: number): string[] {
+  let row = [""];
+  const result = [...row];
+  for (let length = 1; length <= maxLength; length += 1) {
+    row = row.flatMap((prefix) => alphabet.map((char) => prefix + char));
+    result.push(...row);
+  }
+  return result;
+}
 
 describe("T-04 引文查找（规则总表 2.5）", () => {
   test("找到一处：返回规范化位置和原文位置", () => {
@@ -64,41 +75,46 @@ describe("T-04 引文查找（规则总表 2.5）", () => {
     expect(findQuote(" \r\n\t\u3000", "苹果").kind).toBe("not_found");
   });
 
-  test("500 个生成原文：位置与逐码点建立的完整位置表相等", () => {
-    const random = makeRandom(104);
-    const chars = ["甲", "乙", "a", "b", "😀", "𠮷", " ", "\r\n", "\t", "\u3000", "\u00a0", "\ufeff"];
-    for (let trial = 0; trial < 500; trial += 1) {
-      const source = Array.from({ length: 50 }, () => chars[Math.floor(random() * chars.length)] ?? "甲").join("");
-      const starts: number[] = [];
-      const ends: number[] = [];
-      let normalized = "";
-      // 参考实现为全部码点建表，不使用待测函数的边界定位算法。
-      for (const match of source.matchAll(/\s+|\S/gu)) {
-        const text = /^\s/u.test(match[0]) ? " " : match[0];
-        if (text === " " && normalized.length === 0) continue;
-        normalized += text;
-        for (let unit = 0; unit < text.length; unit += 1) {
-          starts.push(match.index + unit);
-          ends.push(match.index + match[0].length);
-        }
-      }
-      normalized = normalized.trimEnd();
-      expect(normalized).toBe(normalizeText(source));
-      const from = Math.floor(random() * normalized.length);
-      const quote = normalizeText(normalized.slice(from, from + 1 + Math.floor(random() * 16)));
-      if (quote.length === 0) continue;
-      const positions: number[] = [];
-      for (let pos = normalized.indexOf(quote); pos >= 0; pos = normalized.indexOf(quote, pos + 1)) positions.push(pos);
-      const first = positions[0];
-      if (positions.length > 1) expect(findQuote(source, quote)).toEqual({ kind: "ambiguous", count: positions.length });
-      else if (first !== undefined) {
-        const originalStart = starts[first];
-        const originalEnd = ends[first + quote.length - 1];
-        if (originalStart === undefined || originalEnd === undefined) throw new Error("参考位置表不完整");
-        expect(findQuote(source, quote)).toEqual({ kind: "found", start: first, end: first + quote.length, originalStart, originalEnd });
-      }
-      else throw new Error("生成的引文必须在原文中");
+  test("22,800 对短串穷举：与优化前完整结果相等，包括半个代理对和重叠命中", () => {
+    const alphabet = ["a", "b", " ", "\n", "😀", "\ud83d", "\ude00"];
+    const counts = { found: 0, ambiguous: 0, not_found: 0 };
+    for (const source of words(alphabet, 3)) for (const quote of words(alphabet, 2)) {
+      const expected = referenceFindQuote(source, quote);
+      expect(findQuote(source, quote)).toEqual(expected);
+      counts[expected.kind] += 1;
     }
+    for (const count of Object.values(counts)) expect(count).toBeGreaterThan(100);
+  });
+
+  test("所有 JS 空白及形似空白的非空白字符：原文边界、未找到提示均与旧实现相等", () => {
+    const spaces = ["\t", "\n", "\v", "\f", "\r", " ", "\u00a0", "\u1680", ...Array.from({ length: 11 }, (_, i) => String.fromCharCode(0x2000 + i)), "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff", "\u0085", "\u180e", "\u200b"];
+    for (const space of spaces) {
+      const source = `${space}甲${space}${space}😀乙${space}甲。ＡＢＣ！Apple？${space}`;
+      for (const quote of ["甲 😀乙", `甲${space}😀乙`, "😀乙", "甲", "甲 乙", "ABC", "apple", space]) {
+        expect(findQuote(source, quote)).toEqual(referenceFindQuote(source, quote));
+      }
+    }
+    for (const [source, quote] of [["甲乙。甲丙。", "甲丁"], ["😀甲。😀乙。", "😀丙"], ["甲 乙。甲乙。", "甲 丁"], ["。！", "甲"], ["甲。乙。", "丙"]]) {
+      expect(findQuote(source ?? "", quote ?? "")).toEqual(referenceFindQuote(source ?? "", quote ?? ""));
+    }
+  });
+
+  test("6,000 组生成案例：命中、歧义、找不到及最近句子均与冻结的旧实现相等", () => {
+    const random = makeRandom(104);
+    const pieces = ["甲", "乙", "a", "b", "Ａ", "😀", "𠮷", "\ud83d", "\ude00", "e\u0301", "👩‍💻", " ", "\r\n", "\t", "\u3000", "\u00a0", "\ufeff", "。", "！", "?", ";"];
+    const make = (length: number): string => Array.from({ length }, () => pieces[Math.floor(random() * pieces.length)] ?? "甲").join("");
+    const counts = { found: 0, ambiguous: 0, not_found: 0 };
+    for (let trial = 0; trial < 6000; trial += 1) {
+      const raw = make(5 + Math.floor(random() * 25));
+      const source = trial % 3 === 0 ? raw + raw : raw;
+      const normalized = normalizeText(source);
+      const from = Math.floor(random() * (normalized.length + 1));
+      const quote = trial % 4 === 0 ? make(1 + Math.floor(random() * 8)) : normalized.slice(from, from + 1 + Math.floor(random() * 16));
+      const expected = referenceFindQuote(source, quote);
+      expect(findQuote(source, quote)).toEqual(expected);
+      counts[expected.kind] += 1;
+    }
+    for (const count of Object.values(counts)) expect(count).toBeGreaterThan(100);
   });
 
   test("原文位置换算：随机原文（夹着各种空白、全角、表情）里任取一段引文，换算回去的原文片段规范化后正好是引文", () => {

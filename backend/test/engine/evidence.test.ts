@@ -1,4 +1,4 @@
-﻿/**
+/**
  * T-23 依据树（事件与派生值 4.2）：
  * 五种构造（删不在树上的边、删树上的边有/无替代、矛盾使起点失效、取代使中间记录失效）
  * 与参考实现比较“有依据”的集合，并检查依据父节点的三条不变量。
@@ -68,6 +68,36 @@ function evidenceFlags(store: Store): Map<string, number> {
   const map = new Map<string, number>();
   for (const row of rows) map.set(String(row["record_id"] ?? ""), Number(row["has_evidence"] ?? 0));
   return map;
+}
+
+for (const type of ["content_revised", "root_state_updated", "judgment_recorded"] as const) {
+  test(`${type}：起点资格没变，也保持旧实现的依据父指针更新`, () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      store.appendEvents([
+        recordCreated("A", "甲", { root: true }),
+        recordCreated("D", "丁", { root: true }),
+        recordCreated("B", "乙", { root: true }),
+        judgment("A", "一致"), judgment("D", "一致"),
+        support("z", "D", "B"), support("a", "A", "B"),
+      ]);
+      // 加 A→B 时，A 在受影响区内，B 先从区外的 D 获得依据。
+      expect(store.state.records.get("B")?.evidenceParent).toBe("D");
+      const event: NewEvent = type === "content_revised"
+        ? { type, actor: "agent:test", at: "2026-10-27T00:00:00Z", payload: { record_id: "B", aspect: "detail", value: "补充内容" } }
+        : type === "root_state_updated"
+          ? { type, actor: "agent:test", at: "2026-10-27T00:00:00Z", payload: { record_id: "B", goal: "目标二", progress: "进展二", basis: [] } }
+          : judgment("B", "不确定");
+      store.appendEvents([event]);
+      // 旧实现重新考察 B；按支持边编号先选 a，父指针变成 A。
+      expect(store.state.records.get("B")?.evidenceParent).toBe("A");
+      expect(evidenceFlags(store).get("B")).toBe(1);
+      store.snapshot();
+      store.reload();
+      expect(store.state.records.get("B")?.evidenceParent).toBe("A");
+      expect(store.verify().ok).toBe(true);
+    } finally { cleanup(); }
+  });
 }
 
 function oracleFlags(store: Store): Map<string, number> {
