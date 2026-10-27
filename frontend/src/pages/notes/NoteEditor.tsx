@@ -75,10 +75,25 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   })
   const width = usePaperWidth()
   const [chars, setChars] = useState(() => countChars(editor.document))
+  // 双击正文里的图片：盖一层看大图（点任意处或按 Esc 关掉）
+  const [preview, setPreview] = useState<string | null>(null)
+  // 大图默认“适应窗口”，点一下图片切成 100% 看细节，再点回适应
+  const [zoomFull, setZoomFull] = useState(false)
 
   useEffect(() => {
     onReady(editor as unknown as Ed)
   }, [editor, onReady])
+  useEffect(() => {
+    if (!preview) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreview(null)
+        setZoomFull(false)
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [preview])
   // 关掉这篇（换笔记、离开页面）时，没保存的立刻存
   useEffect(
     () => () => {
@@ -132,7 +147,16 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
           />
           <div className="mt-4 h-px bg-border/40" aria-hidden />
         </div>
-        <div className="mt-5">
+        <div
+          className="mt-5"
+          onDoubleClick={(e) => {
+            const target = e.target as HTMLElement
+            if (target.tagName !== "IMG") return
+            // 先让编辑器失焦，把它的浮动工具条收起来，免得盖在大图上
+            ;(document.activeElement as HTMLElement | null)?.blur()
+            setPreview((target as HTMLImageElement).src)
+          }}
+        >
           <BlockNoteView
             editor={editor}
             theme={resolvedTheme}
@@ -152,6 +176,31 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         </span>
         <span>自动保存到本地知识库</span>
       </footer>
+      {preview && (
+        <div
+          className="fixed inset-0 z-[1100] flex flex-col items-center justify-center gap-3 bg-black/75 p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="查看大图"
+          onClick={() => {
+            setPreview(null)
+            setZoomFull(false)
+          }}
+        >
+          <div className="max-h-[88vh] max-w-[92vw] overflow-auto" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={preview}
+              alt=""
+              className={cn(
+                "rounded-lg bg-card shadow-2xl",
+                zoomFull ? "max-w-none cursor-zoom-out" : "max-h-[88vh] max-w-[92vw] cursor-zoom-in object-contain",
+              )}
+              onClick={() => setZoomFull((z) => !z)}
+            />
+          </div>
+          <p className="text-meta text-white/70">点图片切换 100% 原尺寸 · 点空白处或按 Esc 关闭</p>
+        </div>
+      )}
     </div>
   )
 }

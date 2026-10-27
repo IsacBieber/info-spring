@@ -160,3 +160,8 @@
   font-size: 20px;
   line-height: 1.7;
 }
+
+/* 正文里的图片：双击可以放大看 */
+.bn-container .bn-editor img {
+  cursor: zoom-in;
+}
