@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from "react"
 import { useCreateBlockNote } from "@blocknote/react"
 import { BlockNoteView } from "@blocknote/mantine"
 import { zh } from "@blocknote/core/locales"
+
+// 空行占位符换成人话：直接写、贴图、打斜杠出命令；原来 BlockNote 自带的“输入 '/' 以使用命令”和
+// 页面下方另写的一行提示重复，还让人以为下边那行点了能继续写。
+const noteDictionary = {
+  ...zh,
+  placeholders: { ...zh.placeholders, default: "直接写，或粘贴文字和图片；打 / 出命令" },
+}
 import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
@@ -62,7 +69,7 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   const initial = note.blocks.length ? (note.blocks as PartialBlock[]) : undefined
   const editor = useCreateBlockNote({
     schema: noteSchema,
-    dictionary: zh,
+    dictionary: noteDictionary,
     heading: { levels: [1, 2, 3, 4, 5, 6] },
     initialContent: initial,
     uploadFile: async (file: File) => {
@@ -161,7 +168,6 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
             }}
           />
         </div>
-        {chars === 0 && <p className="px-[54px] text-muted-foreground">直接写，或粘贴文字和图片。</p>}
       </div>
       {/* 贴在底部：笔记再长，底栏也和目录栏的底栏对齐 */}
       <footer className={cn("sticky bottom-0 flex justify-center gap-3 bg-card px-4 text-meta text-muted-foreground", FOOT)}>
