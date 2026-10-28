@@ -151,6 +151,20 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
         </div>
         <div
           className="mt-5"
+          onKeyDownCapture={(e) => {
+            if (e.key !== "Tab") return
+            // 能缩进/反缩进时交给编辑器自己处理；没有可嵌套的对象（比如第一行）时，
+            // 浏览器默认会把焦点甩到侧栏的按钮上，后面再按就彻底没反应了——这里拦下来，
+            // 改成在光标处插两个全角空格做缩进。
+            const can = e.shiftKey ? editor.canUnnestBlock() : editor.canNestBlock()
+            if (can) return
+            e.preventDefault()
+            if (!e.shiftKey) {
+              // 在第一行这种没法嵌套的位置，Tab 就当缩进用：把这一段开头加两个全角空格
+              editor.setTextCursorPosition(editor.getTextCursorPosition().block, "start")
+              editor.insertInlineContent("　　")
+            }
+          }}
           onDoubleClick={(e) => {
             const target = e.target as HTMLElement
             if (target.tagName !== "IMG") return
