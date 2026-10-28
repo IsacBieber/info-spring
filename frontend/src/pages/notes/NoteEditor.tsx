@@ -153,17 +153,21 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
           className="mt-5"
           onKeyDownCapture={(e) => {
             if (e.key !== "Tab") return
-            // 能缩进/反缩进时交给编辑器自己处理；没有可嵌套的对象（比如第一行）时，
-            // 浏览器默认会把焦点甩到侧栏的按钮上，后面再按就彻底没反应了——这里拦下来，
-            // 改成在光标处插两个全角空格做缩进。
-            const can = e.shiftKey ? editor.canUnnestBlock() : editor.canNestBlock()
-            if (can) return
+            // Tab 一律当缩进用：插四个空格，不做块嵌套，也不让浏览器把焦点移出编辑器。
+            // Shift+Tab 反着来：删掉光标前最多四个空格。
             e.preventDefault()
+            const view = editor.prosemirrorView
+            if (view === undefined) return
+            const { state } = view
+            const { from, to } = state.selection
             if (!e.shiftKey) {
-              // 在第一行这种没法嵌套的位置，Tab 就当缩进用：把这一段开头加两个全角空格
-              editor.setTextCursorPosition(editor.getTextCursorPosition().block, "start")
-              editor.insertInlineContent("　　")
+              view.dispatch(state.tr.insertText("    ", from, to))
+              return
             }
+            const before = state.doc.textBetween(Math.max(0, from - 4), from)
+            let remove = 0
+            while (remove < 4 && before[before.length - 1 - remove] === " ") remove++
+            if (remove > 0) view.dispatch(state.tr.delete(from - remove, from))
           }}
           onDoubleClick={(e) => {
             const target = e.target as HTMLElement
