@@ -303,10 +303,13 @@ function ChangeRow({ p, runLabel }: { p: Proposal; runLabel?: string }) {
           ) : p.before !== null || p.after !== null ? (
             <InlineDiff before={p.before ?? ""} after={p.after ?? ""} />
           ) : null}
-          <p className="text-body">
-            {p.reason}
-            {p.cites.map((c) => <span key={c.source_id + c.quote}> 原始记录写着“{c.quote}”。</span>)}
-          </p>
+          <div className="space-y-1">
+            <div className="text-meta text-muted-foreground">复核说为什么改</div>
+            <p className="text-body leading-relaxed">
+              {p.reason}
+              {p.cites.map((c) => <span key={c.source_id + c.quote}> 原始记录写着“{c.quote}”。</span>)}
+            </p>
+          </div>
 
           {mode === "reject" && (
             <div className="space-y-2">
