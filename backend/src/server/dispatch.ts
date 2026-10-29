@@ -35,6 +35,27 @@ function refuse(reason: string, next: string | null): DispatchResult {
 }
 
 
+
+/** commit 里每种操作要什么字段（Agent 最常在这里试错；写错时直接给形状，别再让它猜）。 */
+const OP_SHAPES = [
+  'create：{op:"create", parent(可为 null), title, purpose, key_points:[{text, cite?:{source, quote}}], detail, root_state?:{goal, progress, basis}}',
+  'revise：{op:"revise", target, aspect, value}',
+  'move：{op:"move", target, parent}',
+  'supersede：{op:"supersede", old, new, children:[{child, to:"new"|"stay"}]}',
+  'relate：{op:"relate", type:"支持"|"矛盾"|"引用"|"相关", from, to, reason, cite?}',
+  'unrelate：{op:"unrelate", relation, reason}',
+  'mark_decision / unmark_decision：{op, record}',
+  'update_root_state：{op, record, goal, progress, basis:[…]}',
+].join("；");
+
+/** 参数错在 ops/sources 里面时，把嵌套形状也带上。 */
+function nestedHint(op: string, path: string): string {
+  if (op !== "commit") return "";
+  if (path.startsWith("ops")) return `ops 每一项按这几种形状写：${OP_SHAPES}。`;
+  if (path.startsWith("sources")) return 'sources 每项：{as, kind:"会话"|"文件"|"网址"|"手动", locator, text, previous?}。';
+  return "";
+}
+
 /** 路由用的小工具：这个工具认哪些参数（直接由 MCP 的工具 schema 生成，和 Agent 看到的一致）。 */
 function allowedFields(op: string): string[] {
   const schema = TOOL_INPUTS[op];
@@ -56,9 +77,10 @@ function toolArgsError(op: string, error: ZodError): DispatchResult {
   const allowed = allowedFields(op);
   const hint = allowed.length === 0 ? "" : `${op} 只认这些参数：${allowed.join("、")}。`;
   const unknown = issue !== undefined && "keys" in issue && Array.isArray(issue.keys) ? `参数里多了：${issue.keys.join("、")}（记录字段不是工具参数）。` : "";
+  const nested = nestedHint(op, issue?.path.join(".") ?? "");
   return {
     ok: false,
-    errors: [{ code: "FORMAT_INVALID", at: issue?.path.join(".") || "input", reason: `结构不对：${issue?.message ?? ""}`, next: `${unknown}${hint}照这个写，再交一次；完整用法见 guide 的「${sceneHint(op)}」场景。` }],
+    errors: [{ code: "FORMAT_INVALID", at: issue?.path.join(".") || "input", reason: `结构不对：${issue?.message ?? ""}`, next: `${unknown}${hint}${nested}照这个写，再交一次；完整用法见 guide 的「${sceneHint(op)}」场景。` }],
   };
 }
 

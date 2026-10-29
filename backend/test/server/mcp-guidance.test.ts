@@ -82,6 +82,24 @@ describe("M13 工具说明的“何时用、怎么用”", () => {
     expect(SERVER_INSTRUCTIONS).toContain("参数格式以每个工具给出的参数为准");
   });
 
+  test("T-92 commit 的 ops 写错时，回执直接给出每种操作的形状", async () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      const connection = mcpOf(store);
+      const bad = await connection.callTool("commit", { token: "x", ops: [{ op: "create", title: "t", purpose: "p", key_points: ["字符串"], detail: "d" }] });
+      expect(bad.ok).toBe(false);
+      const first = (bad.errors as Array<{ next?: string }> | undefined)?.[0];
+      expect(first?.next ?? "").toContain("ops 每一项按这几种形状写");
+      expect(first?.next ?? "").toContain('create：{op:"create"');
+      expect(first?.next ?? "").toContain("key_points:[{text");
+      const src = await connection.callTool("commit", { token: "x", ops: [], sources: [{ as: "s1" }] });
+      const second = (src.errors as Array<{ next?: string }> | undefined)?.[0];
+      expect(second?.next ?? "").toContain("sources 每项");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("T-89 程序在进程启动后被更新过：说明前面加过期提醒", () => {
     const started = 1_000_000;
     expect(staleNotice(started, started - 1)).toBeNull();
