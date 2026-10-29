@@ -4,7 +4,7 @@ import type { OpHandler } from "./dispatch";
 import { createFolder, createNote, deleteFolder, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
 import { note, path, prepare, read, search, trees } from "../ops/read";
 import { history, snapshot, sources } from "../ops/web";
-import { acceptGroup, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
+import { acceptGroup, acceptLossless, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
 import { finish, go, next, pause, start, status, submit } from "../ops/review";
 import { commit } from "../ops/write";
 import { isOpen } from "../ops/proposals";
@@ -63,6 +63,7 @@ export const agentOps: Readonly<Record<string, OpHandler>> = {
 export const userOps: Readonly<Record<string, OpHandler>> = {
   decide: (ctx, input) => decide(ctx, str(input["proposal_id"]), input["decision"] as "接受" | "拒绝" | "修改后接受" | "二选一", (input["options"] as DecideOptions | undefined) ?? {}),
   accept_group: (ctx, input) => acceptGroup(ctx, str(input["group"])),
+  accept_lossless: (ctx, input) => acceptLossless(ctx, str(input["group"])),
   undo: (ctx, input) => undo(ctx, str(input["decision_id"]), input["confirm"] as number[] | undefined),
   /** 网页按钮：结束某一轮复核（没查完也允许；进度保留，下次接着查）。 */
   review_end: (ctx, input) => pause(ctx, str(input["run_id"])),

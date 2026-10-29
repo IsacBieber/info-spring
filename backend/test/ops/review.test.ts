@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
 import type { ProposalInput } from "../../../shared/schema/requests";
 import type { Library as Store } from "../../src/engine/library";
-import { acceptGroup, decide, queue, timeline, undo } from "../../src/ops/queue";
+import { acceptGroup, acceptLossless, decide, queue, timeline, undo } from "../../src/ops/queue";
 import { checklist, finish, go, goalsOf, next, pause, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
 import { commit } from "../../src/ops/write";
 import { SOURCE_TEXT, asStoredEvents } from "../support/scenario";
@@ -353,6 +353,39 @@ describe("T-54 队列状态与排序（3.5、G19）", () => {
       expect(decide(asUser(store), third.proposals[0] ?? "", "拒绝").ok).toBe(true);
       expect(statusOf(third.proposals[0])).toBe("已拒绝");
       expect(statusOf(fourth.proposals[0])).toBe("已失效（依赖被拒）");
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("T-55b 信息无损的简介改写可以整批接受", () => {
+  test("被删的字在正文里还查得到 → 快速通道接受；查不到的留着逐条看", () => {
+    const { store, cleanup } = setup();
+    try {
+      // 先把 B 的“这是在做什么”改成含正文原句的样子，再让复核把它删回去
+      const seeded = commit(ctxOf(store, { entry: "cli", actor: AUTHOR, at: AT }), {
+        token: tokenFor(store, ["B"]),
+        ops: [{ op: "revise", target: "B", aspect: "purpose", value: "乙的详细内容补充甲" }],
+      });
+      expect(seeded.ok).toBe(true);
+      const runId = runReview(store);
+      const proposed = propose(store, runId, [
+        { op: { op: "revise", target: "B", aspect: "purpose", value: "补充甲" }, summary: "简介只留补充说明", reason: "被删的那句正文里有", cites: [{ source: "s1", quote: "苹果香蕉都好吃" }] },
+        { op: { op: "revise", target: "C", aspect: "purpose", value: "记录丙" }, summary: "简介缩短", reason: "更短", cites: [{ source: "s1", quote: "苹果香蕉都好吃" }] },
+      ], ["B", "C"]);
+      expect(proposed.errors).toEqual([]);
+      const views = queue(asUser(store));
+      const lossless = views.find((view) => view.proposal_id === proposed.proposals[0]);
+      const kept = views.find((view) => view.proposal_id === proposed.proposals[1]);
+      expect(lossless?.lossless).toBe(true);
+      expect(kept?.lossless).toBe(false);
+      const result = acceptLossless(asUser(store), lossless?.group ?? "");
+      expect(result.errors).toEqual([]);
+      expect(queue(asUser(store)).find((view) => view.proposal_id === proposed.proposals[0])?.status).toBe("已接受");
+      expect(queue(asUser(store)).find((view) => view.proposal_id === proposed.proposals[1])?.status).toBe("待处理");
+      expect(getRow(store, "d_p1_records", { record_id: "B" })?.["purpose"]).toBe("补充甲");
+      expect(getRow(store, "d_p1_records", { record_id: "C" })?.["purpose"]).toBe("记录丙的目的");
     } finally {
       cleanup();
     }

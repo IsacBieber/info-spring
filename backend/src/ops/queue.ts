@@ -12,6 +12,7 @@ import { errorDetail } from "../rules/registry";
 import { actorName, type OpContext } from "./context";
 import { fidelityOf, involvesUser, plannedFromEvent, recheck } from "./propose";
 import { dependenciesOf, isOpen, loadQueue, statusOf, type InnerEvent, type Proposal, type ProposalStatus, type Queue } from "./proposals";
+import { isLosslessRewrite } from "./lossless";
 import { status as runStatus } from "./review";
 import { writeKeys } from "./rwkeys";
 
@@ -39,6 +40,10 @@ export interface ProposalView {
   readonly goal: ReviewGoal;
   /** 文字修订：逐组差异与含义差异（“数字变了：20 → 16.7”）。 */
   readonly check: { readonly kind: "文字润色" | "含义变动"; readonly findings: string[]; readonly diff: DiffPart[][] } | null;
+  /** 信息无损的简介改写：被删的字在正文里还查得到。 */
+  readonly lossless: boolean;
+  /** 这条记录上只有这一处待处理改动：可以走快速通道整批接受，不会让别的改动变成“需重新检查”。 */
+  readonly losslessBatch: boolean;
   readonly before: string | null;
   readonly after: string | null;
   /** 矛盾项：两条记录并排（G17）。 */
@@ -85,6 +90,8 @@ function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView 
     submitter: proposal.submitter,
     goal: proposal.goal,
     check: fidelity === null ? null : { kind: fidelity.kind, findings: fidelity.findings.map((finding) => finding.message), diff: fidelity.groups.map((group) => group.diff) },
+    lossless: isLosslessRewrite(ctx.library.state, proposal),
+    losslessBatch: false,
     before: proposal.before,
     after: proposal.after,
     choice: first?.type === "relation_added" && first.payload["type"] === "矛盾" ? { a: String(first.payload["from"] ?? ""), b: String(first.payload["to"] ?? "") } : null,
@@ -120,7 +127,13 @@ function ordered(views: readonly ProposalView[]): ProposalView[] {
 
 /** 当前评审队列（全部轮次，一个队列）。 */
 export function queue(ctx: OpContext, loaded = loadQueue(ctx.library.state)): ProposalView[] {
-  return ordered(loaded.proposals.map((proposal) => viewOf(ctx, loaded, proposal)));
+  const views = ordered(loaded.proposals.map((proposal) => viewOf(ctx, loaded, proposal)));
+  const openByTarget = new Map<string, number>();
+  for (const view of views) if (isOpen(view.status)) openByTarget.set(view.target, (openByTarget.get(view.target) ?? 0) + 1);
+  return views.map((view) => ({
+    ...view,
+    losslessBatch: view.lossless && view.status === "待处理" && (openByTarget.get(view.target) ?? 0) === 1,
+  }));
 }
 
 /** 这处改动当前有效的决定（撤回过的不算）：网页显示“已接受 / 已拒绝”和撤回按钮要用。 */
@@ -267,6 +280,27 @@ export function acceptGroup(ctx: OpContext, group: string): DecideResult {
   if (group !== "位置变动") return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "整组接受只对位置变动组开放" })] };
   const views = queue(ctx).filter((view) => view.group === "位置变动" && isOpen(view.status));
   if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有待处理的改动" })] };
+  return acceptViews(ctx, views);
+}
+
+/**
+ * 快速通道（G16 补充）：一批“信息无损”的简介改写（被删的字在正文里还查得到）一次接受。
+ * 只接受这批，组里其余改动原样留着逐条看。
+ */
+export function acceptLossless(ctx: OpContext, group: string): DecideResult {
+  const candidates = queue(ctx).filter((view) => view.group === group && view.losslessBatch);
+  const ids = new Set(candidates.map((view) => view.proposal_id));
+  const decisions = loadQueue(ctx.library.state).decisions;
+  // 依赖没接受（也不在本批里）的先留给你，不拖累整批
+  const views = candidates.filter((view) =>
+    view.dependencies.every((dep) => ids.has(dep) || decisions.get(dep)?.decision !== "拒绝" && decisions.has(dep)),
+  );
+  if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有可整批接受的信息无损改写" })] };
+  return acceptViews(ctx, views);
+}
+
+/** 一批一起接受：任何一条不过，整批不动。 */
+function acceptViews(ctx: OpContext, views: readonly ProposalView[]): DecideResult {
   const inGroup = new Set(views.map((view) => view.proposal_id));
   const decisions = loadQueue(ctx.library.state).decisions;
   for (const view of views) {

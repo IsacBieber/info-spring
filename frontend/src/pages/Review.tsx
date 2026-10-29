@@ -128,6 +128,8 @@ function Group({ group, runs, showRun }: { group: ReviewGroupInfo & { items: Pro
   const { refresh } = useData()
   // 整组接受只对位置变动组（G16）：组内全部是“待处理”（没有没接受的依赖）
   const canAcceptAll = group.group === "位置变动" && group.left.length > 1 && group.left.every((p) => p.status === "待处理")
+  // 信息无损的简介改写：被删的字在正文里还查得到，可以一次接受（G16 补充）
+  const lossless = group.left.filter((p) => p.losslessBatch)
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="overflow-hidden rounded-lg border bg-card">
@@ -143,6 +145,18 @@ function Group({ group, runs, showRun }: { group: ReviewGroupInfo & { items: Pro
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="divide-y border-t">
+          {lossless.length > 0 && (
+            <div className="flex items-center justify-between gap-3 bg-muted/50 px-4 py-2.5">
+              <span className="text-body">
+                其中 {lossless.length} 处只是把细节挪进正文，被删的字在正文里还查得到。
+              </span>
+              <Button size="sm" onClick={async () => {
+                const result = await submit("accept_lossless", { group: group.group }, refresh)
+                if (result.ok) toast.success(`已接受 ${lossless.length} 处信息无损的改写`)
+                else toast.error(reasonOf(result))
+              }}>接受这 {lossless.length} 处</Button>
+            </div>
+          )}
           {canAcceptAll && (
             <div className="flex items-center justify-between gap-3 bg-muted/50 px-4 py-2.5">
               <span className="text-body">这一组只是挪位置，内容不变。</span>

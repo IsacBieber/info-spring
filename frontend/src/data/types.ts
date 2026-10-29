@@ -51,6 +51,10 @@ export type ProposalStatus = "待处理" | "已接受" | "已拒绝" | "已失�
 export type DiffPart = { kind: "same" | "add" | "del"; text: string }
 
 export type Proposal = {
+  /** 信息无损的简介改写：被删的字在正文里还查得到。 */
+  lossless: boolean
+  /** 这条记录上只有这一处待处理改动，可以走快速通道整批接受。 */
+  losslessBatch: boolean
   proposal_id: string
   run_id: string
   target: string
