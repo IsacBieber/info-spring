@@ -15,7 +15,12 @@ export function Reader() {
   const { d, loaded } = useData()
   const { currentRecord: id, openRecord: open } = useUi()
   const r = d.byId[id]
-  const first = d.roots.map((root) => d.readingPath(root)[0]).find(Boolean) ?? d.orphans[0]
+  let first: string | undefined
+  for (const root of d.roots) {
+    first = d.readingPath(root)[0]
+    if (first) break
+  }
+  first ??= d.orphans[0]
 
   // 还没选记录（或选的记录不在了）：打开第一棵树的第一篇
   useEffect(() => {
@@ -35,7 +40,11 @@ export function Reader() {
 
 function RecordReader({ r }: { r: RecordItem }) {
   const { d } = useData()
-  const { openRecord: open } = useUi()
+  const { openRecord, focus, setFocus } = useUi()
+  const open = (id: string) => {
+    if (focus && !d.ancestors(id).some((record) => record.id === focus)) setFocus(null)
+    openRecord(id)
+  }
   const titleOf = (x: string) => d.byId[x]?.title
   const id = r.id
   const top = useRef<HTMLDivElement>(null)

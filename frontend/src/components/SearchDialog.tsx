@@ -34,8 +34,8 @@ function Badge({ children }: { children: string }) {
 }
 
 export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { records, d } = useData()
-  const { go, setCurrentNote } = useUi()
+  const { records, notes, d } = useData()
+  const { go, setCurrentNote, setNoteFolder } = useUi()
   const [query, setQuery] = useState("")
   const [result, setResult] = useState<Response | null>(null)
   const [error, setError] = useState("")
@@ -84,6 +84,7 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const select = (kind: Kind, id: string) => {
     if (kind === "note") {
       setCurrentNote(id)
+      setNoteFolder(notes.find((note) => note.id === id)?.folderId ?? null)
       go("notes")
     } else {
       go("library", kind === "record" ? id : citingRecord(id))

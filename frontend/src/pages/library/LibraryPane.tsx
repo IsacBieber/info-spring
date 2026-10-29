@@ -7,6 +7,7 @@ import { TrustDot } from "@/components/TrustDot"
 import { useData } from "@/state/data"
 import { useUi, type LibraryView } from "@/state/ui"
 import { cn } from "@/lib/utils"
+import { libraryRows, type LibraryRow } from "@/lib/libraryTree"
 
 // 资料页的目录栏：目录 / 图切换、显示旧记录、记录树、没挂在树上的记录
 export function LibraryPane() {
@@ -23,10 +24,8 @@ export function LibraryPane() {
     setExpanded((e) => ({ ...e, ...Object.fromEntries(path.map((id) => [id, true])) }))
   }, [current, d])
 
-  const node = (id: string, depth: number) => {
+  const node = ({ id, depth, isOpen, hasChildren }: LibraryRow) => {
     const r = d.byId[id]
-    const kids = (d.children[id] ?? []).filter((k) => showOld || d.isCurrent(k))
-    const isOpen = expanded[id] ?? depth < 2
     return (
       <div key={id}>
         <div
@@ -34,7 +33,7 @@ export function LibraryPane() {
           style={{ paddingLeft: 4 + depth * 14 }}
         >
           <button
-            className={cn("grid size-5 shrink-0 place-items-center text-muted-foreground", !kids.length && "invisible")}
+            className={cn("grid size-5 shrink-0 place-items-center text-muted-foreground", !hasChildren && "invisible")}
             aria-label={isOpen ? "收起" : "展开"}
             onClick={() => setExpanded((e) => ({ ...e, [id]: !isOpen }))}
           >
@@ -45,7 +44,7 @@ export function LibraryPane() {
             <span className={cn("truncate", r.root && "font-semibold", r.supersededBy && "text-muted-foreground line-through")}>{r.title}</span>
             {r.decision && <span className="shrink-0 text-badge text-muted-foreground/80">决定</span>}
           </button>
-          {kids.length > 0 && depth > 0 && (
+          {hasChildren && depth > 0 && (
             <button
               className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground opacity-0 hover:bg-card hover:text-primary focus-visible:opacity-100 group-hover:opacity-100"
               title="以它为中心展开"
@@ -56,7 +55,6 @@ export function LibraryPane() {
             </button>
           )}
         </div>
-        {isOpen && kids.map((k) => node(k, depth + 1))}
       </div>
     )
   }
@@ -91,11 +89,11 @@ export function LibraryPane() {
         </div>
       )}
       <nav className="min-h-0 flex-1 overflow-auto p-2">
-        {tops.map((id) => node(id, 0))}
+        {libraryRows(d, tops, expanded, showOld).map(node)}
         {!focus && d.orphans.length > 0 && (
           <>
             <div className="px-2 pt-4 pb-1 text-meta text-muted-foreground">没有挂在树上的记录</div>
-            {d.orphans.map((id) => node(id, 0))}
+            {libraryRows(d, d.orphans, expanded, showOld).map(node)}
           </>
         )}
       </nav>

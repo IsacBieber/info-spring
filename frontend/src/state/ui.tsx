@@ -45,7 +45,13 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
   const go = (p: PageId, recordId?: string) => {
     setPage(p)
     setDrawerOpen(false)
-    if (recordId) setCurrentRecord(recordId)
+    if (recordId) {
+      setCurrentRecord(recordId)
+      if (p === "library") {
+        setFocus(null)
+        setLibraryView("tree")
+      }
+    }
     history.replaceState(null, "", "#" + p)
   }
 

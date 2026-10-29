@@ -1,4 +1,4 @@
-import type { RecordItem, Relation } from "@/data/types"
+import type { RecordItem, Relation } from "../data/types"
 
 // 派生值：只由程序从记录算出，界面不直接改。
 export type Derived = ReturnType<typeof derive>
@@ -8,7 +8,7 @@ export function derive(records: RecordItem[], relations: Relation[]) {
   const children: Record<string, string[]> = {}
   for (const r of records) if (r.parent) (children[r.parent] ??= []).push(r.id)
 
-  const isCurrent = (id: string) => !byId[id]?.supersededBy
+  const isCurrent = (id: string) => !!byId[id] && !byId[id].supersededBy
   const roots = records.filter((r) => r.root).map((r) => r.id)
   const orphans = records.filter((r) => !r.root && !r.parent).map((r) => r.id)
 
@@ -16,11 +16,16 @@ export function derive(records: RecordItem[], relations: Relation[]) {
   const readingPath = (rootId: string | undefined) => {
     const out: string[] = []
     if (!rootId || !byId[rootId]) return out
-    const walk = (id: string) => {
+    const stack = [rootId]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const id = stack.pop()!
+      if (seen.has(id) || !byId[id]) continue
+      seen.add(id)
       if (isCurrent(id)) out.push(id)
-      for (const k of children[id] ?? []) walk(k)
+      const kids = children[id] ?? []
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!)
     }
-    walk(rootId)
     return out
   }
 
@@ -34,22 +39,33 @@ export function derive(records: RecordItem[], relations: Relation[]) {
     const out: RecordItem[] = []
     let cur: RecordItem | undefined = byId[id]
     while (cur) {
-      out.unshift(cur)
+      out.push(cur)
       cur = cur.parent ? byId[cur.parent] : undefined
     }
-    return out
+    return out.reverse()
   }
 
-  const relationsOf = (id: string) => ({
-    supportedBy: relations.filter((x) => x.type === "supports" && x.to === id).map((x) => x.from),
-    supports: relations.filter((x) => x.type === "supports" && x.from === id).map((x) => x.to),
-    contradicts: relations.filter((x) => x.type === "contradicts" && (x.from === id || x.to === id)).map((x) => (x.from === id ? x.to : x.from)),
-    replaces: relations.filter((x) => x.type === "supersedes" && x.from === id).map((x) => x.to),
-    replacedBy: relations.filter((x) => x.type === "supersedes" && x.to === id).map((x) => x.from),
-    cites: relations.filter((x) => x.type === "cites" && x.from === id).map((x) => x.to),
-    citedBy: relations.filter((x) => x.type === "cites" && x.to === id).map((x) => x.from),
-    related: relations.filter((x) => x.type === "related" && (x.from === id || x.to === id)).map((x) => (x.from === id ? x.to : x.from)),
-  })
+  const relationsByRecord = new Map<string, Relation[]>()
+  for (const relation of relations) {
+    for (const id of relation.from === relation.to ? [relation.from] : [relation.from, relation.to]) {
+      const list = relationsByRecord.get(id)
+      if (list) list.push(relation)
+      else relationsByRecord.set(id, [relation])
+    }
+  }
+  const relationsOf = (id: string) => {
+    const linked = relationsByRecord.get(id) ?? []
+    return {
+      supportedBy: linked.filter((x) => x.type === "supports" && x.to === id).map((x) => x.from),
+      supports: linked.filter((x) => x.type === "supports" && x.from === id).map((x) => x.to),
+      contradicts: linked.filter((x) => x.type === "contradicts" && (x.from === id || x.to === id)).map((x) => (x.from === id ? x.to : x.from)),
+      replaces: linked.filter((x) => x.type === "supersedes" && x.from === id).map((x) => x.to),
+      replacedBy: linked.filter((x) => x.type === "supersedes" && x.to === id).map((x) => x.from),
+      cites: linked.filter((x) => x.type === "cites" && x.from === id).map((x) => x.to),
+      citedBy: linked.filter((x) => x.type === "cites" && x.to === id).map((x) => x.from),
+      related: linked.filter((x) => x.type === "related" && (x.from === id || x.to === id)).map((x) => (x.from === id ? x.to : x.from)),
+    }
+  }
 
   return { byId, children, roots, orphans, isCurrent, readingPath, rootOf, ancestors, relationsOf }
 }
