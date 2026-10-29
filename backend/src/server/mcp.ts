@@ -49,6 +49,8 @@ function hasTreeQuestion(result: unknown): boolean {
 
 export class McpConnection {
   private readonly delivered = new Map<Scene, string>();
+  /** 同一个工具连续几次参数格式错：连续三次就把场景原文塞回它面前，并明确叫停。 */
+  private readonly formatMisses = new Map<string, number>();
   private reviewing: string | null = null;
 
   constructor(private readonly call: Caller) {}
@@ -78,6 +80,23 @@ export class McpConnection {
     return { scene, text, first_time: firstTime, version: GUIDE_VERSION };
   }
 
+  /** 连续三次参数格式错，说明它没照说明写：回执里明确叫停，并把对应场景的原文一起送过去。 */
+  private withStopHint(name: string, failed: ToolResult): ToolResult {
+    const errors = (failed.errors ?? []) as Array<{ code?: string; next?: string }>;
+    if (errors[0]?.code !== "FORMAT_INVALID") {
+      this.formatMisses.delete(name);
+      return failed;
+    }
+    const misses = (this.formatMisses.get(name) ?? 0) + 1;
+    this.formatMisses.set(name, misses);
+    if (misses < 3) return failed;
+    const scene = sceneOfTool(name) ?? "工作";
+    this.delivered.set(scene, GUIDE_VERSION);
+    const stop = `已经连续 ${misses} 次格式错，别再试参数了：照下面「${scene}」场景的做法走一遍，参数形状上面已经给出。`;
+    const patched = errors.map((error, index) => (index === 0 ? { ...error, next: `${stop}${error.next ?? ""}` } : error));
+    return { ...failed, errors: patched, guide: { scene, text: this.withNotice(SCENE_TEXT[scene]), first_time: true, version: GUIDE_VERSION } };
+  }
+
   async callTool(name: string, input: Record<string, unknown> = {}): Promise<ToolResult> {
     if (name === "guide") {
       const scene = (input["scene"] as Scene | undefined) ?? "开始";
@@ -88,7 +107,10 @@ export class McpConnection {
       return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "tool", reason: `没有这个工具：${name}`, next: "看工具列表，或调 guide" }] };
     }
     const result = await this.call({ op: name, input, session: this.reviewing });
-    if (!result.ok) return result.result === undefined ? { ok: false, errors: result.errors } : { ok: false, result: result.result, errors: result.errors };
+    if (!result.ok) {
+      const failed = result.result === undefined ? { ok: false as const, errors: result.errors } : { ok: false as const, result: result.result, errors: result.errors };
+      return this.withStopHint(name, failed);
+    }
     if (name === "review_start") {
       const runId = (result.result as { run?: { run_id?: unknown } } | undefined)?.run?.run_id;
       if (typeof runId === "string") this.reviewing = runId;

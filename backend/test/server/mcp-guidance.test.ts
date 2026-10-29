@@ -100,6 +100,25 @@ describe("M13 工具说明的“何时用、怎么用”", () => {
     }
   });
 
+  test("T-93 同一个工具连续三次格式错：回执叫停，并把场景原文一起送过去", async () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      const connection = mcpOf(store);
+      const bad = { token: "x", ops: [{ op: "create", title: "t", purpose: "p", key_points: ["字符串"], detail: "d" }] };
+      const first = await connection.callTool("commit", bad);
+      const second = await connection.callTool("commit", bad);
+      const third = await connection.callTool("commit", bad);
+      const next = (third.errors as Array<{ next?: string }> | undefined)?.[0]?.next ?? "";
+      expect(next).toContain("已经连续 3 次格式错");
+      expect(third.guide?.text ?? "").toContain("工作场景的做法");
+      // 前两次只是普通回执，不带叫停
+      expect(((first.errors as Array<{ next?: string }>) ?? [])[0]?.next ?? "").not.toContain("连续");
+      expect(((second.errors as Array<{ next?: string }>) ?? [])[0]?.next ?? "").not.toContain("连续");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("T-89 程序在进程启动后被更新过：说明前面加过期提醒", () => {
     const started = 1_000_000;
     expect(staleNotice(started, started - 1)).toBeNull();
