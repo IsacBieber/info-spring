@@ -29,7 +29,7 @@ export const TOOLS: readonly ToolDef[] = [
 
 /** 服务说明（instructions），Agent 接入第 2 节原文。 */
 export const SERVER_INSTRUCTIONS =
-  "Info Spring 是用户的个人知识库，按课题组织成树，每条结论都带原始出处。讨论中得出值得保留的结论时归档进去；回答“之前定过什么”一类问题时以库里的记录为准，并注明出自哪条。写入一律经过程序检查，被拒时按返回里的“下一步”处理。各场景的做法用 `guide` 取。";
+  "Info Spring 是用户的个人知识库，按课题组织成树，每条结论都带原始出处。讨论中得出值得保留的结论时归档进去；回答“之前定过什么”一类问题时以库里的记录为准，并注明出自哪条。写入一律经过程序检查，被拒时按返回里的“下一步”处理（参数格式以每个工具给出的参数为准，别拿记录字段去猜）。各场景的做法用 `guide` 取。";
 
 export type Scene = "开始" | "工作" | "接续" | "复核";
 
@@ -39,9 +39,9 @@ export const SCENE_TEXT: Readonly<Record<Scene, string>> = {
 什么时候：用户要开一个库里还没有的新课题。
 
 1. 先调 trees，确认库里确实没有这个课题。有相近的树，先问用户是不是接着那棵做。
-2. 调 prepare，写出这棵树的根：标题、这是在做什么、目标、当前进展。
+2. 调 prepare（参数只有 title、purpose、key_points 三样），它只给挂载建议，不写库。
 3. 程序会返回一个问题“要新开一棵树‘……’吗？”（ASK_TREE_CHANGE）。把这个问题原样问用户。
-4. 用户同意后，再调 commit，把用户的原话填进 answers（按问题编号）。用户不同意，就按用户说的挂到已有的树下。
+4. 用户同意后调 commit：op 写 create，parent 留空，title、purpose、key_points 照抄 prepare 的三个字段，goal 和 progress 放进 root_state；用户的原话按问题编号填进 answers。用户不同意，就按用户说的挂到已有的树下。
 5. 之后的结论按“工作”场景归档到这棵树下。
 
 不要：不问用户就新开树；把一个结论单独开成一棵树。`,

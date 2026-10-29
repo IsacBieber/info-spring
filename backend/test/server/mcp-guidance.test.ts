@@ -6,6 +6,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { sceneOfTool, staleNotice } from "../../src/server/mcp";
+import { SCENE_TEXT, SERVER_INSTRUCTIONS } from "../../src/server/tools";
+import { asAgent, mcpOf, openTempStore } from "../support/helpers";
 import { TOOLS } from "../../src/server/tools";
 
 /** 每个工具描述里必须出现的“什么时候用”判据（写死在这里，改描述的人必须同时想清楚何时调）。 */
@@ -48,6 +50,36 @@ describe("M13 工具说明的“何时用、怎么用”", () => {
   test("T-88c 复核入口在返回里带做法（review_start 开轮时推给 agent）", () => {
     const start = TOOLS.find((tool) => tool.name === "review_start");
     expect(start?.description).toContain("做法");
+  });
+
+  test("T-90 参数写错时，返回里直接列出这个工具认哪些字段（不用再去猜/翻源码）", async () => {
+    const { store, cleanup } = openTempStore();
+    try {
+      const connection = mcpOf(store);
+      // 拿记录字段去猜 prepare 的参数，正是真实踩过的坑
+      const wrong = await connection.callTool("prepare", { title: "x", purpose: "y", key_points: [], detail: "多余的记录字段" });
+      expect(wrong.ok).toBe(false);
+      const first = (wrong.errors as Array<{ code?: string; next?: string; reason?: string }> | undefined)?.[0];
+      expect(first?.code).toBe("FORMAT_INVALID");
+      expect(first?.next ?? "").toContain("prepare 只认这些参数：title、purpose、key_points");
+      expect(first?.next ?? "").toContain("多了：detail");
+      expect(first?.next ?? "").toContain("guide");
+      // 少写字段也一样给出清单
+      const missing = await connection.callTool("commit", { token: "x" });
+      const second = (missing.errors as Array<{ next?: string }> | undefined)?.[0];
+      expect(second?.next ?? "").toContain("commit 只认这些参数：");
+      expect(second?.next ?? "").toContain("ops");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("T-91 开新树的说明写清了两个工具各自的参数（别拿记录字段猜）", () => {
+    const start = SCENE_TEXT["开始"];
+    expect(start).toContain("参数只有 title、purpose、key_points");
+    expect(start).toContain("root_state");
+    expect(start).toContain("answers");
+    expect(SERVER_INSTRUCTIONS).toContain("参数格式以每个工具给出的参数为准");
   });
 
   test("T-89 程序在进程启动后被更新过：说明前面加过期提醒", () => {

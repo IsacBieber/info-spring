@@ -5,11 +5,12 @@
  * - 网页是你本人（user）：读、评审决定、撤回、笔记、设置；不能改记录（操作与接口 4.3）。
  * - MCP、命令行是 Agent（agent:<模型名>）：读、写入、复核；评审决定、笔记、设置只能由你在网页上做。
  */
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { Library } from "../engine/library";
 import type { Entry, OpContext } from "../ops/context";
 import { maintenanceOps } from "./maintenance-ops";
 import { agentOps, readOps, userOps } from "./ops-table";
+import { TOOL_INPUTS } from "./schemas";
 
 export interface Call {
   readonly op: string;
@@ -33,6 +34,34 @@ function refuse(reason: string, next: string | null): DispatchResult {
   return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "op", reason, next }] };
 }
 
+
+/** 路由用的小工具：这个工具认哪些参数（直接由 MCP 的工具 schema 生成，和 Agent 看到的一致）。 */
+function allowedFields(op: string): string[] {
+  const schema = TOOL_INPUTS[op];
+  if (schema === undefined) return [];
+  const json = z.toJSONSchema(schema, { io: "input" }) as { properties?: Record<string, unknown> };
+  return Object.keys(json.properties ?? {});
+}
+
+/** 参数写错时，告诉它先看哪个场景的说明。 */
+function sceneHint(op: string): string {
+  if (op === "queue" || op.startsWith("review_")) return "复核";
+  if (op === "trees" || op === "path" || op === "search" || op === "read") return "接续";
+  return "工作";
+}
+
+/** 参数不对时的统一回执：点名多写的字段，直接列出这个工具认哪些，并指到对应场景说明。 */
+function toolArgsError(op: string, error: ZodError): DispatchResult {
+  const issue = error.issues[0];
+  const allowed = allowedFields(op);
+  const hint = allowed.length === 0 ? "" : `${op} 只认这些参数：${allowed.join("、")}。`;
+  const unknown = issue !== undefined && "keys" in issue && Array.isArray(issue.keys) ? `参数里多了：${issue.keys.join("、")}（记录字段不是工具参数）。` : "";
+  return {
+    ok: false,
+    errors: [{ code: "FORMAT_INVALID", at: issue?.path.join(".") || "input", reason: `结构不对：${issue?.message ?? ""}`, next: `${unknown}${hint}照这个写，再交一次；完整用法见 guide 的「${sceneHint(op)}」场景。` }],
+  };
+}
+
 export function dispatch(library: Library, call: Call): DispatchResult {
   // 复核会话可能已经在网页上被手动结束：只有这一轮还没结束，才算“复核中”（B12）
   const sessionRun = call.reviewSession ? library.ledger.getRun(call.reviewSession) : null;
@@ -52,6 +81,13 @@ export function dispatch(library: Library, call: Call): DispatchResult {
   }
   if (handler === undefined && maintenanceOps[call.op] !== undefined && call.entry !== "mcp") handler = maintenanceOps[call.op];
   if (handler === undefined) return refuse(`没有这个操作：${call.op}`, "看工具列表，或调 guide");
+  if (call.entry === "mcp") {
+    const schema = TOOL_INPUTS[call.op];
+    if (schema !== undefined) {
+      const parsed = schema.safeParse(call.input);
+      if (!parsed.success) return toolArgsError(call.op, parsed.error);
+    }
+  }
   try {
     const result = handler(ctx, call.input);
     // 操作自己报的失败（规则不过、要问人……）提到外层：ok 就是“这次操作成了”；结果原样带着（里面有问题、可选项）
@@ -59,10 +95,7 @@ export function dispatch(library: Library, call: Call): DispatchResult {
     if (failed?.ok === false) return { ok: false, errors: failed.errors ?? [], result };
     return { ok: true, result };
   } catch (caught) {
-    if (caught instanceof ZodError) {
-      const issue = caught.issues[0];
-      return { ok: false, errors: [{ code: "FORMAT_INVALID", at: issue?.path.join(".") || "input", reason: `结构不对：${issue?.message ?? ""}`, next: "按工具的参数格式补齐，再交" }] };
-    }
+    if (caught instanceof ZodError) return toolArgsError(call.op, caught);
     return {
       ok: false,
       errors: [{ code: "INTERNAL", at: "op", reason: caught instanceof Error ? caught.message : "内部错误", next: "这是程序的问题，不是你的写法问题：把这条返回原样告诉用户，停止重试" }],
