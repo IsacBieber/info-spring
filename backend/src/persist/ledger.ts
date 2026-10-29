@@ -142,6 +142,11 @@ export class Ledger {
     return (this.db.query("SELECT * FROM events WHERE seq > ? AND seq <= ? ORDER BY seq").all(afterSeq, upToSeq) as EventRow[]).map(toStored);
   }
 
+  /** SSE 只通知事件头；不用为重连和每次保存重新解析正文。含作废事件，顺序与 readEvents 一致。 */
+  readEventHeaders(afterSeq = 0): Array<Pick<StoredEvent, "seq" | "type" | "at">> {
+    return this.db.query("SELECT seq, type, ts AS at FROM events WHERE seq > ? ORDER BY seq").all(afterSeq) as Array<Pick<StoredEvent, "seq" | "type" | "at">>;
+  }
+
   /** 重放逐条读取，避免把百万条事件及解析后的 payload 同时留在内存里。 */
   *iterateEvents(afterSeq = 0, upToSeq = Number.MAX_SAFE_INTEGER): Generator<StoredEvent> {
     for (const row of this.db.query("SELECT * FROM events WHERE seq > ? AND seq <= ? ORDER BY seq").iterate(afterSeq, upToSeq)) {
@@ -157,12 +162,17 @@ export class Ledger {
     return new Map(rows.map((row) => [row.seq, row.ts]));
   }
 
-  /** 这些类型的事件里，payload[key] 的每个取值最后一次出现的时间（笔记的“更新时间”）。 */
-  lastTimesOf(key: string, types: readonly string[]): Map<string, string> {
-    const rows = this.db
-      .query(`SELECT json_extract(payload, '$.' || ?) AS id, MAX(ts) AS ts FROM events WHERE type IN (SELECT value FROM json_each(?)) AND seq NOT IN (SELECT seq FROM voided) GROUP BY id`)
-      .all(key, JSON.stringify(types)) as Array<{ id: string | null; ts: string }>;
-    return new Map(rows.flatMap((row) => (row.id === null ? [] : [[row.id, row.ts] as const])));
+  /** 同样的 MAX(ts) 显示时间；用覆盖索引避免扫描、解析历次笔记正文。 */
+  lastNoteTimes(): Map<string, string> {
+    // SQLite 默认可能选 type 索引再读大 payload；这里明确走迁移时补齐的专用索引。
+    const rows = this.db.query(`
+      SELECT json_extract(payload, '$.note_id') AS id, MAX(ts) AS ts
+      FROM events INDEXED BY idx_events_note_times
+      WHERE (type = 'note_created' OR type = 'note_saved' OR type = 'note_moved' OR type = 'note_trashed' OR type = 'note_restored')
+        AND seq NOT IN (SELECT seq FROM voided)
+      GROUP BY json_extract(payload, '$.note_id')
+    `).all() as Array<{ id: string | null; ts: string }>;
+    return new Map(rows.flatMap((row) => row.id === null ? [] : [[row.id, row.ts] as const]));
   }
 
   /** 最近几次 commit 调用（新的在前）。 */

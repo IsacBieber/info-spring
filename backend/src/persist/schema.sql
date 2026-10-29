@@ -23,6 +23,10 @@ CREATE INDEX IF NOT EXISTS idx_events_call_id ON events(call_id) WHERE call_id I
 CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(json_extract(payload, '$.record_id')) WHERE type = 'record_created';
 CREATE INDEX IF NOT EXISTS idx_events_relation_id ON events(json_extract(payload, '$.relation_id')) WHERE type = 'relation_added';
 CREATE INDEX IF NOT EXISTS idx_events_proposal_id ON events(json_extract(payload, '$.proposal_id')) WHERE type = 'proposal_submitted';
+-- 网页只取笔记编号和显示时间，不应在每次刷新时重新解析历次保存的整篇块内容。
+-- 用 OR 保持相同的五种类型，避免每次非笔记写入都为 IN 构造临时集合。
+CREATE INDEX IF NOT EXISTS idx_events_note_times ON events(json_extract(payload, '$.note_id'), ts)
+WHERE type = 'note_created' OR type = 'note_saved' OR type = 'note_moved' OR type = 'note_trashed' OR type = 'note_restored';
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events 只追加：不许 UPDATE'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events

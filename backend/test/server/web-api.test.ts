@@ -122,4 +122,48 @@ describe("M10 网页接口与 SSE", () => {
       cleanup();
     }
   });
+
+  test("SSE 重连完整保留历史事件头（含作废事件），大笔记保存后继续增量推送", async () => {
+    const { store, dir, cleanup } = openTempStore();
+    store.appendEvents(baseScenario());
+    const since = store.eventCount();
+    store.appendEvents([
+      { type: "note_created", actor: "user", at: AT, payload: { note_id: "n1", folder_id: "", title: "大笔记" } },
+      { type: "note_saved", actor: "user", at: AT, payload: { note_id: "n1", base_rev: 0, blocks: [{ type: "paragraph", content: [{ type: "text", text: "正文".repeat(50_000) }] }] } },
+    ]);
+    const expected = store.readEvents(since).map(({ seq, type, at }) => ({ seq, type, at }));
+    store.ledger.transaction(() => store.ledger.addVoided([since + 2], since + 3));
+    const service = startService(store, dir, { clock: () => AT });
+    const base = `http://127.0.0.1:${service.info.port}`, token = service.info.token;
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 5000);
+    try {
+      const response = await fetch(`${base}/api/events?since=${since}`, { signal: abort.signal });
+      const reader = response.body!.getReader();
+      let text = "";
+      const receive = async (count: number) => {
+        while ((text.match(/^data: /gm) ?? []).length < count) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error("SSE 提前结束");
+          text += new TextDecoder().decode(chunk.value);
+        }
+        return text.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+      };
+      expect(await receive(expected.length)).toEqual(expected);
+      const write = await fetch(`${base}/api/op`, {
+        method: "POST", headers: { "content-type": "application/json", "x-spring-token": token },
+        body: JSON.stringify({ op: "folder_create", input: { name: "重连后的新文件夹" } }),
+      });
+      expect((await write.json() as { ok: boolean }).ok).toBe(true);
+      const all = store.readEvents(since).map(({ seq, type, at }) => ({ seq, type, at }));
+      expect(await receive(all.length)).toEqual(all);
+      expect(text).not.toContain("payload");
+      await reader.cancel();
+    } finally {
+      clearTimeout(timeout);
+      abort.abort();
+      service.stop();
+      cleanup();
+    }
+  });
 });

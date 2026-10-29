@@ -64,7 +64,7 @@ export function snapshot(ctx: OpContext): WebSnapshot {
   const { library } = ctx;
   const state = library.state;
   const records = [...state.records.values()];
-  const noteTimes = library.ledger.lastTimesOf("note_id", ["note_created", "note_saved", "note_moved", "note_trashed", "note_restored"]);
+  const noteTimes = library.ledger.lastNoteTimes();
   const times = library.ledger.timesOf(records.map((record) => record.lastSeq));
   const loaded = loadQueue(state);
   const proposals = queue(ctx, loaded);

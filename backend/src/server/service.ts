@@ -102,7 +102,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
   let published = library.state.seq;
 
   const publish = (): void => {
-    for (const event of library.readEvents(published)) {
+    for (const event of library.ledger.readEventHeaders(published)) {
       published = Math.max(published, event.seq);
       const chunk = `data: ${JSON.stringify({ seq: event.seq, type: event.type, at: event.at })}\n\n`;
       for (const client of clients) client.push(chunk);
@@ -132,7 +132,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
         };
         client = self;
         client.push(": connected\n\n");
-        for (const event of library.readEvents(since)) client.push(`data: ${JSON.stringify({ seq: event.seq, type: event.type, at: event.at })}\n\n`);
+        for (const event of library.ledger.readEventHeaders(since)) client.push(`data: ${JSON.stringify(event)}\n\n`);
         clients.add(client);
       },
       cancel: () => {
