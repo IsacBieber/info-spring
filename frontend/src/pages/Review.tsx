@@ -353,41 +353,59 @@ function ChangeRow({ p, runLabel }: { p: Proposal; runLabel?: string }) {
   )
 }
 
-// 程序算好的逐组差异（文字修订）：删去的划线，加上的标底色
-function GroupDiff({ groups }: { groups: DiffPart[][] }) {
+// 一句话的左右对照：左边原文、右边改后；删的标旧色，加的标新色
+type Segment = { kind: "same" | "add" | "del"; text: string }
+
+function sideOf(parts: readonly Segment[], keep: "old" | "new") {
+  return parts
+    .filter((part) => (keep === "old" ? part.kind !== "add" : part.kind !== "del"))
+    .map((part, i) => ({ key: i, text: part.text, changed: part.kind !== "same" }));
+}
+
+function DiffText({ parts, side }: { parts: readonly Segment[]; side: "old" | "new" }) {
   return (
-    <div className="space-y-1.5 rounded-md border bg-background px-3 py-2.5 leading-[1.85]">
-      {groups.map((parts, g) => (
-        <p key={g}>
-          {parts.map((part, i) =>
-            part.kind === "add" ? (
-              <ins key={i} className="rounded-sm bg-diff-add no-underline">{part.text}</ins>
-            ) : part.kind === "del" ? (
-              <del key={i} className="rounded-sm bg-diff-del text-muted-foreground">{part.text}</del>
-            ) : (
-              <span key={i}>{part.text}</span>
-            ),
-          )}
-        </p>
+    <p className="whitespace-pre-wrap break-words leading-[1.85]">
+      {sideOf(parts, side).map((part) =>
+        part.changed ? (
+          <span key={part.key} className={cn("rounded-sm", side === "old" ? "bg-diff-del text-muted-foreground line-through" : "bg-diff-add")}>
+            {part.text}
+          </span>
+        ) : (
+          <span key={part.key}>{part.text}</span>
+        ),
+      )}
+    </p>
+  )
+}
+
+/** 左右对照的容器：一行标题“改之前 / 改之后”，下面每句一行两栏。 */
+function SideBySide({ rows }: { rows: readonly (readonly Segment[])[] }) {
+  return (
+    <div className="overflow-hidden rounded-md border bg-background">
+      <div className="grid grid-cols-2 border-b px-3 py-1.5 text-meta text-muted-foreground">
+        <span>改之前</span>
+        <span className="border-l pl-3">改之后</span>
+      </div>
+      {rows.map((parts, row) => (
+        <div key={row} className="grid grid-cols-2 border-b px-3 py-2 last:border-b-0">
+          <div className="pr-2"><DiffText parts={parts} side="old" /></div>
+          <div className="border-l pl-3"><DiffText parts={parts} side="new" /></div>
+        </div>
       ))}
     </div>
   )
 }
 
-// 其余改动（移动、新建等）：前后两段文字直接按字比较
+// 程序算好的逐组差异（文字修订）：每组一行，左右对照
+function GroupDiff({ groups }: { groups: DiffPart[][] }) {
+  return <SideBySide rows={groups} />
+}
+
+// 其余改动（移动、新建等）：前后两段文字直接按字比较，同样左右对照
 function InlineDiff({ before, after }: { before: string; after: string }) {
-  const parts = diffChars(before, after)
-  return (
-    <div className="rounded-md border bg-background px-3 py-2.5 leading-[1.85]">
-      {parts.map((part, i) =>
-        part.added ? (
-          <ins key={i} className="rounded-sm bg-diff-add no-underline">{part.value}</ins>
-        ) : part.removed ? (
-          <del key={i} className="rounded-sm bg-diff-del text-muted-foreground">{part.value}</del>
-        ) : (
-          <span key={i}>{part.value}</span>
-        ),
-      )}
-    </div>
-  )
+  const segments: Segment[] = diffChars(before, after).map((part) => ({
+    kind: part.added ? "add" : part.removed ? "del" : "same",
+    text: part.value,
+  }))
+  return <SideBySide rows={[segments]} />
 }
