@@ -39,33 +39,43 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [query, setQuery] = useState("")
   const [result, setResult] = useState<Response | null>(null)
   const [error, setError] = useState("")
+  const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    if (!open) return
     const q = query.trim()
+    setResult(null)
+    setError("")
     if (q.length === 0) {
-      setResult(null)
-      setError("")
+      setLoading(false)
       return
     }
     // 停顿一下再搜；后发的请求回来后，先发的结果就不要了
     let stale = false
+    const controller = new AbortController()
+    setLoading(true)
     const timer = setTimeout(() => {
-      getJson<Response>(`/api/search?q=${encodeURIComponent(q)}`)
+      getJson<Response>(`/api/search?q=${encodeURIComponent(q)}`, controller.signal)
         .then((r) => {
           if (!stale) {
             setResult(r)
             setError("")
+            setLoading(false)
           }
         })
         .catch((e: unknown) => {
-          if (!stale) setError(e instanceof Error ? e.message : "搜索失败")
+          if (!stale) {
+            setError(e instanceof Error ? e.message : "搜索失败")
+            setLoading(false)
+          }
         })
     }, 150)
     return () => {
       stale = true
+      controller.abort()
       clearTimeout(timer)
     }
-  }, [query])
+  }, [query, open])
 
   // 原文没有自己的页面：打开第一条引用它的记录
   const citingRecord = (sourceId: string) =>
@@ -90,7 +100,8 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         {query.trim().length > 0 && result !== null && (
           <CommandEmpty>{error || "没有找到。库里可能换了个说法，试试别的词。"}</CommandEmpty>
         )}
-        {error && hits.length > 0 && <div className="px-4 py-2 text-meta text-destructive">{error}</div>}
+        {loading && <div role="status" className="px-4 py-2 text-meta text-muted-foreground">正在搜索…</div>}
+        {error && <div role="alert" className="px-4 py-2 text-meta text-destructive">{error}</div>}
         {result?.weak && hits.length > 0 && (
           <div className="px-4 py-2 text-meta text-muted-foreground">以下只是有几个字相同，不一定是你要找的；可以换个说法再搜。</div>
         )}

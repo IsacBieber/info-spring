@@ -9,8 +9,8 @@ const token =
   document.querySelector<HTMLMetaElement>('meta[name="spring-token"]')?.content ?? (import.meta.env.VITE_SPRING_TOKEN as string | undefined) ?? ""
 
 /** 读接口：失败（服务没开、返回出错）抛错。 */
-export async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { accept: "application/json" } })
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { headers: { accept: "application/json" }, signal })
   const body = (await response.json()) as ApiResult<T>
   if (!body.ok) throw new Error(body.errors.map((e) => e.reason).join("；") || `读取 ${path} 失败`)
   return body.result

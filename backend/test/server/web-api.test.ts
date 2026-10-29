@@ -27,6 +27,27 @@ function setup(): { store: ReturnType<typeof openTempStore>["store"]; base: stri
 }
 
 describe("M10 网页接口与 SSE", () => {
+  test("笔记版本冲突、缺失文件夹和成环错误，HTTP 外层保留具体错误码与原因", async () => {
+    const { base, token, cleanup } = setup();
+    const call = async (op: string, input: Record<string, unknown>) => await (await fetch(`${base}/api/op`, {
+      method: "POST", headers: { "content-type": "application/json", "x-spring-token": token }, body: JSON.stringify({ op, input }),
+    })).json() as { ok: boolean; result: { id: string }; errors: Array<{ code: string; reason: string; at: string; next: null }> };
+    try {
+      const created = await call("note_create", { title: "笔记" });
+      expect(created.ok).toBe(true);
+      expect((await call("note_save", { note_id: created.result.id, base_rev: 0, blocks: [] })).ok).toBe(true);
+      const conflict = await call("note_save", { note_id: created.result.id, base_rev: 0, blocks: [] });
+      expect(conflict.ok).toBe(false);
+      expect(conflict.errors[0]).toMatchObject({ code: "STALE_READ", at: "note_save", next: null });
+      expect(conflict.errors[0]?.reason).toContain("当前第 1 版");
+      expect((await call("folder_rename", { folder_id: "missing", name: "改名" })).errors[0]?.code).toBe("NOT_FOUND");
+      const folder = await call("folder_create", { name: "文件夹" });
+      expect((await call("folder_move", { folder_id: folder.result.id, parent_id: folder.result.id })).errors[0]?.code).toBe("CYCLE");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("T-80 接口契约：trees/path/read/search 的返回都能通过 shared/schema/api 校验", async () => {
     const { base, cleanup } = setup();
     try {

@@ -158,6 +158,10 @@ export class SearchIndex {
     for (const key of [...this.tracked.keys()]) {
       if (!seen.has(key)) update(key, null);
     }
+    const compacted = this.lexical.compact();
+    if (compacted !== null) {
+      for (const tracked of this.tracked.values()) tracked.ordinals = tracked.ordinals.map((ordinal) => compacted.get(ordinal)!);
+    }
     this.syncedState = state;
     this.syncedSeq = state.seq;
     if (added.length > 0) for (const listener of this.listeners) listener(added);

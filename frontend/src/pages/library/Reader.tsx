@@ -5,6 +5,7 @@ import { Section } from "@/components/Section"
 import { TRUST_LABEL, TrustDot } from "@/components/TrustDot"
 import type { HistoryEntry, RecordItem, Source } from "@/data/types"
 import { getJson } from "@/lib/api"
+import { citationSpans } from "@/lib/citationSpans"
 import { shortTime, useData } from "@/state/data"
 import { useUi } from "@/state/ui"
 import { ExpandButton } from "@/components/PaneButtons"
@@ -270,15 +271,17 @@ function History({ id }: { id: string }) {
 // 原始记录：这条记录引用的原文全文，被关键结论引用的片段高亮
 function Original({ r, focus }: { r: RecordItem; focus: string | null }) {
   const [sources, setSources] = useState<Source[] | null>(null)
+  const sourceIds = [...new Set(r.keyPoints.flatMap((point) => point.cite ? [point.cite.sourceId] : []))].join("\0")
   useEffect(() => {
     let live = true
+    setSources(null)
     getJson<{ sources: { source_id: string; kind: string; locator: string; text: string }[] }>(`/api/sources?id=${encodeURIComponent(r.id)}`)
       .then((res) => live && setSources(res.sources.map((x) => ({ id: x.source_id, kind: x.kind, locator: x.locator, text: x.text }))))
       .catch(() => live && setSources([]))
     return () => {
       live = false
     }
-  }, [r.id])
+  }, [r.id, sourceIds])
   if (sources === null) return <p className="text-muted-foreground">正在读取……</p>
   if (sources.length === 0) return <p>这条记录是在讨论中直接写下的，没有单独的原始记录。</p>
   return (
@@ -295,21 +298,18 @@ function Original({ r, focus }: { r: RecordItem; focus: string | null }) {
 
 function Highlighted({ text, cites, focus }: { text: string; cites: { key: string; quote: string }[]; focus: string | null }) {
   // 找出每段引文在原文里的位置，按位置排好、去掉重叠的，再切开
-  const spans = cites
-    .map((c) => ({ ...c, at: text.indexOf(c.quote) }))
-    .filter((c) => c.at >= 0 && c.quote.length > 0)
-    .sort((a, b) => a.at - b.at)
+  const spans = citationSpans(text, cites)
   const nodes: ReactNode[] = []
   let cursor = 0
   for (const c of spans) {
-    if (c.at < cursor) continue
-    nodes.push(text.slice(cursor, c.at))
+    if (c.start < cursor) continue
+    nodes.push(text.slice(cursor, c.start))
     nodes.push(
       <mark key={c.key} id={"cite-" + c.key} className={`rounded bg-quote px-0.5 text-inherit ${focus === c.key ? "ring-2 ring-warning" : ""}`}>
-        {c.quote}
+        {text.slice(c.start, c.end)}
       </mark>,
     )
-    cursor = c.at + c.quote.length
+    cursor = c.end
   }
   nodes.push(text.slice(cursor))
   useEffect(() => {

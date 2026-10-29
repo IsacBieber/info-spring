@@ -23,6 +23,27 @@ function blocks(): unknown[] {
 }
 
 describe("M8 笔记与文件夹（T-45）", () => {
+  test("表格的两种单元格格式都能转成文字，Agent 读取和检索不会漏掉", () => {
+    const table = [{
+      type: "table", content: { type: "tableContent", rows: [
+        { cells: [[{ type: "text", text: "缓存预算" }], [{ type: "link", content: [{ type: "text", text: "二十万元" }] }]] },
+        { cells: [{ type: "tableCell", content: [{ type: "text", text: "部署负责人" }] }, { type: "tableCell", content: [{ type: "text", text: "张三" }] }] },
+      ] },
+    }];
+    expect(blocksToPlainText(table)).toBe("缓存预算\t二十万元\n部署负责人\t张三");
+    const { store, cleanup } = openTempStore();
+    try {
+      const user = asUser(store, AT);
+      const created = createNote(user, { folderId: "", title: "会议表格" });
+      if (!created.ok) throw new Error("笔记没建成");
+      expect(saveNote(user, { noteId: created.id, baseRev: 0, blocks: table }).ok).toBe(true);
+      expect(note(asAgent(store), { id: created.id }).notes[0]?.text).toContain("二十万元");
+      expect(search(asAgent(store), { query: "部署负责人" }).hits.map((hit) => hit.id)).toContain(created.id);
+    } finally {
+      cleanup();
+    }
+  });
+
   test("块转纯文字：标题/列表/待办/代码/嵌套", () => {
     const text = blocksToPlainText(blocks());
     expect(text).toContain("## 笔记标题");

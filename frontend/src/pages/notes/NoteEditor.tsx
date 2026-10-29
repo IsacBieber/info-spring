@@ -16,6 +16,7 @@ import { toast } from "sonner"
 import { FOOT } from "@/components/PaneButtons"
 import { noteSchema } from "@/lib/noteSchema"
 import { op } from "@/lib/api"
+import { createNoteSaver, type NoteSaveStatus } from "@/lib/noteSave"
 import { usePersistentState } from "@/lib/usePersistentState"
 import { cn } from "@/lib/utils"
 import { useData } from "@/state/data"
@@ -48,6 +49,8 @@ function countChars(blocks: unknown[]): number {
       if (o.type === "text" && typeof o.text === "string") n += o.text.replace(/\s/g, "").length
       walk(o.content)
       walk(o.children)
+      walk(o.rows)
+      walk(o.cells)
     }
   }
   walk(blocks)
@@ -59,12 +62,13 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   const { resolvedTheme } = useSettings()
   const note = notes.find((n) => n.id === id)!
   const [title, setTitle] = useState(note.title)
-  const [status, setStatus] = useState<"saved" | "saving" | "conflict">("saved")
+  const [status, setStatus] = useState<NoteSaveStatus>({ state: "saved" })
   const timer = useRef<number | undefined>(undefined)
   // 保存带“基于第几版”（规则 I4）：每次保存成功版本加一；同一时间只有一次保存在路上
-  const rev = useRef(note.rev)
-  const draft = useRef<{ title: string; blocks: unknown[] } | null>(null)
-  const inFlight = useRef(false)
+  const [saver] = useState(() => createNoteSaver(note.rev,
+    (revision, next) => op("note_save", { note_id: id, base_rev: revision, title: next.title, blocks: next.blocks }),
+    setStatus,
+  ))
 
   const initial = note.blocks.length ? (note.blocks as PartialBlock[]) : undefined
   const editor = useCreateBlockNote({
@@ -100,34 +104,15 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
   useEffect(
     () => () => {
       window.clearTimeout(timer.current)
-      void flush()
+      void saver.flush()
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [saver],
   )
 
-  const flush = async () => {
-    if (inFlight.current || !draft.current) return
-    const next = draft.current
-    draft.current = null
-    inFlight.current = true
-    const result = await op("note_save", { note_id: id, base_rev: rev.current, title: next.title, blocks: next.blocks })
-    inFlight.current = false
-    if (!result.ok) {
-      setStatus("conflict")
-      return
-    }
-    rev.current += 1
-    if (draft.current) void flush()
-    else setStatus("saved")
-  }
-
   const update = (patch: { title?: string }) => {
-    if (status === "conflict") return
-    draft.current = { title: patch.title ?? title, blocks: editor.document }
-    setStatus("saving")
+    saver.update({ title: patch.title ?? title, blocks: editor.document })
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => void flush(), 600)
+    timer.current = window.setTimeout(() => void saver.flush(), 600)
   }
 
   return (
@@ -190,9 +175,10 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
       {/* 贴在底部：笔记再长，底栏也和目录栏的底栏对齐 */}
       <footer className={cn("sticky bottom-0 flex justify-center gap-3 bg-card px-4 text-meta text-muted-foreground", FOOT)}>
         <span className="tabular-nums">{chars} 字</span>
-        <span className={cn(status === "conflict" && "text-destructive")}>
-          {status === "saved" ? "已保存" : status === "saving" ? "正在保存…" : "没保存：这篇笔记在别处改过，刷新页面看最新版本"}
+        <span className={cn((status.state === "conflict" || status.state === "error") && "text-destructive")}>
+          {status.state === "saved" ? "已保存" : status.state === "saving" ? "正在保存…" : status.state === "conflict" ? "版本冲突：请先复制当前修改，再刷新看最新版本" : `没保存：${status.reason}`}
         </span>
+        {status.state === "error" && <button className="underline underline-offset-4" onClick={() => void saver.flush()}>重试保存</button>}
         <span>自动保存到本地知识库</span>
       </footer>
       {preview && <ImageViewer src={preview} onClose={() => setPreview(null)} />}

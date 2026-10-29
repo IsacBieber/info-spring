@@ -113,8 +113,12 @@ export function dispatch(library: Library, call: Call): DispatchResult {
   try {
     const result = handler(ctx, call.input);
     // 操作自己报的失败（规则不过、要问人……）提到外层：ok 就是“这次操作成了”；结果原样带着（里面有问题、可选项）
-    const failed = result as { ok?: unknown; errors?: DispatchResult["errors"] } | null;
-    if (failed?.ok === false) return { ok: false, errors: failed.errors ?? [], result };
+    const failed = result as { ok?: unknown; errors?: DispatchResult["errors"]; error?: { code: string; reason: string } } | null;
+    if (failed?.ok === false) {
+      // 笔记/文件夹操作返回单个 error，也要交给网页统一的 errors，不能丢掉版本冲突等原因。
+      const errors = failed.errors ?? (failed.error === undefined ? [] : [{ ...failed.error, at: call.op, next: null }]);
+      return { ok: false, errors, result };
+    }
     return { ok: true, result };
   } catch (caught) {
     if (caught instanceof ZodError) return toolArgsError(call.op, caught);

@@ -76,7 +76,11 @@ function Timeline({ runs }: { runs: ReviewRun[] }) {
   const { refresh } = useData()
   const endRun = async (r: ReviewRun) => {
     if (!window.confirm(`结束这次复核？已查的部分都会保留，下次复核从没查过的接着查。`)) return
-    await op("review_end", { run_id: r.run_id })
+    const result = await op("review_end", { run_id: r.run_id })
+    if (!result.ok) {
+      toast.error(reasonOf(result))
+      return
+    }
     await refresh()
     toast.success("这一轮复核已结束，进度保留")
   }

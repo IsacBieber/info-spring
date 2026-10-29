@@ -170,6 +170,26 @@ describe("模糊时反问", () => {
 });
 
 describe("增量更新", () => {
+  test("反复修改后索引空间有界，字面、弱匹配和向量结果与重建相同", () => {
+    withLibrary((_ctx, store) => {
+      const index = new SearchIndex();
+      index.sync(store.state);
+      for (let revision = 0; revision < 1200; revision += 1) {
+        store.write([{ type: "content_revised", actor, at: AT, payload: { record_id: "r2", aspect: "detail", value: `本次缓存调整 ${revision}，连接池保持原样。` } }]);
+        index.sync(store.state);
+      }
+      expect(index.lexical.units.length).toBeLessThanOrEqual(Math.max(1024, index.lexical.size * 2));
+      const rebuilt = new SearchIndex();
+      const near = new Float32Array([1, 0]);
+      const vectors = { query: near, floor: 0.5, vectorOf: () => near };
+      for (const query of ["缓存", "连接池", "r2", "缓存过期策略", "调样", "完全不同的查询"]) {
+        expect(index.search(store.state, query)).toEqual(rebuilt.search(store.state, query));
+        expect(index.search(store.state, query, { vectors })).toEqual(rebuilt.search(store.state, query, { vectors }));
+      }
+      expect(store.verify().ok).toBe(true);
+    });
+  });
+
   test("改了记录：旧说法搜不到，新说法搜得到；取代后旧记录不出现", () => {
     withLibrary((ctx, store) => {
       expect(search(ctx, { query: "灰度发布" }).hits[0]?.id).toBe("r3");

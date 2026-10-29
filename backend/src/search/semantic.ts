@@ -22,6 +22,7 @@ import { basename, join } from "node:path";
 import type { Library } from "../engine/library";
 import { searchIndexOf, type VectorSource } from "./engine";
 import type { Unit } from "./units";
+import { EncoderProcess, type Encoder } from "./encoder-process";
 
 const DEFAULT_MODEL = "Xenova/bge-small-zh-v1.5";
 /** BGE 给短查询加的检索提示（模型卡推荐；正文不加）。 */
@@ -61,225 +62,174 @@ export interface SemanticStatus {
   readonly error: string | null;
 }
 
-interface Pending {
-  resolve: (vectors: Float32Array[]) => void;
-  reject: (error: Error) => void;
-}
-
-/** 和编码子进程说话：一行一个 JSON。 */
-class EncoderProcess {
-  private readonly child: ReturnType<typeof Bun.spawn>;
-  private readonly waiting = new Map<number, Pending>();
-  private nextId = 1;
-  private readyResolve: (() => void) | null = null;
-  private readyReject: ((error: Error) => void) | null = null;
-  readonly ready: Promise<void>;
-  closed = false;
-
-  constructor(bun: string, script: string, env: Record<string, string>) {
-    this.ready = new Promise((resolve, reject) => {
-      this.readyResolve = resolve;
-      this.readyReject = reject;
-    });
-    this.child = Bun.spawn([bun, script], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ...env } });
-    void this.readLines();
-    void this.child.exited.then((code) => {
-      this.closed = true;
-      const error = new Error(`编码子进程退出了（${code}）`);
-      this.readyReject?.(error);
-      for (const pending of this.waiting.values()) pending.reject(error);
-      this.waiting.clear();
-    });
-  }
-
-  private async readLines(): Promise<void> {
-    const stdout = this.child.stdout;
-    if (!(stdout instanceof ReadableStream)) return;
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for await (const chunk of stdout) {
-      buffer += decoder.decode(chunk as Uint8Array, { stream: true });
-      let newline = buffer.indexOf("\n");
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf("\n");
-        if (line.startsWith("{")) this.onMessage(line);
-      }
-    }
-  }
-
-  private onMessage(line: string): void {
-    let message: { ready?: boolean; fatal?: string; id?: number; vectors?: string[]; error?: string };
-    try {
-      message = JSON.parse(line) as typeof message;
-    } catch {
-      return; // 推理库自己打的日志
-    }
-    if (message.ready === true) {
-      this.readyResolve?.();
-      return;
-    }
-    if (message.fatal !== undefined) {
-      this.readyReject?.(new Error(message.fatal));
-      return;
-    }
-    if (typeof message.id !== "number") return;
-    const pending = this.waiting.get(message.id);
-    if (pending === undefined) return;
-    this.waiting.delete(message.id);
-    if (message.error !== undefined) {
-      pending.reject(new Error(message.error));
-      return;
-    }
-    pending.resolve(
-      (message.vectors ?? []).map((encoded) => {
-        const bytes = Buffer.from(encoded, "base64");
-        return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-      }),
-    );
-  }
-
-  encode(texts: string[]): Promise<Float32Array[]> {
-    const stdin = this.child.stdin;
-    if (this.closed || stdin === undefined || typeof stdin === "number") return Promise.reject(new Error("编码子进程已退出"));
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject });
-      stdin.write(`${JSON.stringify({ id, texts })}\n`);
-      stdin.flush();
-    });
-  }
-
-  close(): void {
-    this.closed = true;
-    try {
-      const stdin = this.child.stdin;
-      if (stdin !== undefined && typeof stdin !== "number") stdin.end();
-      this.child.kill();
-    } catch {
-      // 已经退了
-    }
+/** 等待有上限；成功或失败后都撤销定时器，避免遗留十分钟的启动计时。 */
+async function within<T>(pending: Promise<T>, milliseconds: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), milliseconds); })]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-class Semantic {
+function startEncoder(home: string, model: string): Encoder {
+  const bun = bunBinary();
+  const script = workerScript();
+  if (bun === null) throw new Error("找不到 bun（设 SPRING_BUN 指定）");
+  if (script === null) throw new Error("找不到 encoder-worker.ts（源码仓库不在构建时的位置？）");
+  return new EncoderProcess(bun, script, {
+    SPRING_EMBED_MODEL: model,
+    SPRING_MODELS_DIR: join(home, "models"),
+    SPRING_HF_MIRROR: process.env["SPRING_HF_MIRROR"] ?? "",
+    SPRING_SEARCH_THREADS: process.env["SPRING_SEARCH_THREADS"] ?? "2",
+  });
+}
+
+export class Semantic {
   status: SemanticStatus["state"] = "loading";
   error: string | null = null;
-  private encoder: EncoderProcess | null = null;
+  private encoder: Encoder | null = null;
   private readonly vectors = new Map<string, Float32Array>();
   private readonly hashes = new WeakMap<Unit, string>();
   private readonly queries = new Map<string, Float32Array>();
-  private readonly queue: Unit[] = [];
+  private readonly preparing = new Map<string, Promise<void>>();
+  /** 按内容哈希去重；正在编码的也留在这里，避免重复入队。 */
+  private readonly queue = new Map<string, Unit>();
   private working = false;
+  private stopped = false;
+  private unsubscribe: (() => void) | null = null;
   private db: Database | null = null;
 
   constructor(
     private readonly library: Library,
     private readonly home: string,
     readonly model: string,
+    private readonly createEncoder: () => Encoder = () => startEncoder(home, model),
   ) {}
 
   hashOf(unit: Unit): string {
     let hash = this.hashes.get(unit);
     if (hash === undefined) {
-      hash = createHash("sha1").update(`${this.model}\n${unit.embedText}`).digest("hex");
+      hash = createHash("sha1").update(this.model + "\n" + unit.embedText).digest("hex");
       this.hashes.set(unit, hash);
     }
     return hash;
   }
 
   async start(): Promise<void> {
+    if (this.stopped) return;
     try {
       this.db = new Database(join(this.home, "search-vectors.db"));
       this.db.run("CREATE TABLE IF NOT EXISTS vectors (hash TEXT PRIMARY KEY, vec BLOB NOT NULL)");
       for (const row of this.db.query<{ hash: string; vec: Uint8Array }, []>("SELECT hash, vec FROM vectors").all()) {
         this.vectors.set(row.hash, new Float32Array(row.vec.buffer.slice(row.vec.byteOffset, row.vec.byteOffset + row.vec.byteLength)));
       }
-      const bun = bunBinary();
-      const script = workerScript();
-      if (bun === null) throw new Error("找不到 bun（设 SPRING_BUN 指定）");
-      if (script === null) throw new Error("找不到 encoder-worker.ts（源码仓库不在构建时的位置？）");
-      this.encoder = new EncoderProcess(bun, script, {
-        SPRING_EMBED_MODEL: this.model,
-        SPRING_MODELS_DIR: join(this.home, "models"),
-        SPRING_HF_MIRROR: process.env["SPRING_HF_MIRROR"] ?? "",
-        SPRING_SEARCH_THREADS: process.env["SPRING_SEARCH_THREADS"] ?? "2",
-      });
-      await Promise.race([this.encoder.ready, new Promise((_, reject) => setTimeout(() => reject(new Error("模型加载超时")), START_TIMEOUT_MS))]);
+      this.encoder = this.createEncoder();
+      if (await within(this.encoder.ready, START_TIMEOUT_MS) === null) throw new Error("模型加载超时");
+      if (this.stopped) return;
       this.status = "ready";
       const index = searchIndexOf(this.library);
       index.sync(this.library.state);
-      index.onNewUnits((units) => this.enqueue(units));
+      this.unsubscribe = index.onNewUnits((units) => this.enqueue(units));
       this.enqueue(index.allUnits());
     } catch (error) {
+      if (this.stopped) return;
       this.status = "failed";
       this.error = error instanceof Error ? error.message : String(error);
       this.encoder?.close();
       this.encoder = null;
-      console.error(`[search] 按意思检索没开起来，只用字面检索：${this.error}`);
+      this.db?.close();
+      this.db = null;
+      console.error("[search] 按意思检索没开起来，只用字面检索：" + this.error);
     }
   }
 
   private enqueue(units: readonly Unit[]): void {
-    for (const unit of units) if (!this.vectors.has(this.hashOf(unit))) this.queue.push(unit);
+    if (this.stopped) return;
+    for (const unit of units) {
+      const hash = this.hashOf(unit);
+      if (!this.vectors.has(hash) && !this.queue.has(hash)) this.queue.set(hash, unit);
+    }
     void this.work();
   }
 
   /** 后台编码：一批 16 块，算完一批再发下一批，查询可以插队。 */
   private async work(): Promise<void> {
-    if (this.working || this.encoder === null) return;
+    if (this.working || this.encoder === null || this.stopped) return;
     this.working = true;
+    const encoder = this.encoder;
     try {
-      while (this.queue.length > 0 && this.encoder !== null) {
-        const batch: Unit[] = [];
-        while (batch.length < BATCH && this.queue.length > 0) {
-          const unit = this.queue.shift();
-          if (unit !== undefined && !this.vectors.has(this.hashOf(unit))) batch.push(unit);
+      while (this.queue.size > 0 && !this.stopped) {
+        const batch: Array<[string, Unit]> = [];
+        for (const entry of this.queue) {
+          batch.push(entry);
+          if (batch.length >= BATCH) break;
         }
-        if (batch.length === 0) continue;
-        const vectors = await this.encoder.encode(batch.map((unit) => unit.embedText));
-        const insert = this.db?.prepare("INSERT OR REPLACE INTO vectors (hash, vec) VALUES (?, ?)");
-        batch.forEach((unit, row) => {
-          const vector = vectors[row];
-          if (vector === undefined) return;
-          const hash = this.hashOf(unit);
-          this.vectors.set(hash, vector);
-          insert?.run(hash, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
+        const vectors = await encoder.encode(batch.map(([, unit]) => unit.embedText));
+        if (this.stopped) return;
+        if (vectors.length !== batch.length) throw new Error("编码返回的向量数量不对");
+        const db = this.db;
+        if (db === null) return;
+        const insert = db.prepare("INSERT OR REPLACE INTO vectors (hash, vec) VALUES (?, ?)");
+        db.transaction(() => {
+          batch.forEach(([hash], row) => {
+            const vector = vectors[row]!;
+            insert.run(hash, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
+          });
+        })();
+        batch.forEach(([hash], row) => {
+          this.vectors.set(hash, vectors[row]!);
+          this.queue.delete(hash);
         });
       }
     } catch (error) {
-      console.error(`[search] 后台编码出错（已编码的照常用）：${error instanceof Error ? error.message : String(error)}`);
+      if (!this.stopped) console.error("[search] 后台编码出错（已编码的照常用）：" + (error instanceof Error ? error.message : String(error)));
     } finally {
       this.working = false;
     }
   }
 
   async prepareQuery(query: string): Promise<void> {
-    if (this.encoder === null || this.queries.has(query)) return;
-    const encoded = await Promise.race([
-      this.encoder.encode([`${QUERY_PREFIX}${query}`]).then((vectors) => vectors[0] ?? null).catch(() => null),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), QUERY_TIMEOUT_MS)),
-    ]);
-    if (encoded === null) return;
-    if (this.queries.size >= QUERY_CACHE) {
-      const oldest = this.queries.keys().next().value;
-      if (oldest !== undefined) this.queries.delete(oldest);
+    // 模型还没就绪时直接用字面检索，不把请求排进加载队列。
+    if (this.stopped || this.status !== "ready" || this.encoder === null || this.queries.has(query)) return;
+    let pending = this.preparing.get(query);
+    if (pending === undefined) {
+      const encoder = this.encoder;
+      pending = Promise.resolve().then(() => encoder.encode([QUERY_PREFIX + query])).then((vectors) => {
+        const encoded = vectors[0];
+        if (encoded === undefined || this.stopped) return;
+        if (this.queries.size >= QUERY_CACHE) {
+          const oldest = this.queries.keys().next().value;
+          if (oldest !== undefined) this.queries.delete(oldest);
+        }
+        this.queries.set(query, encoded);
+      }).catch(() => undefined).finally(() => this.preparing.delete(query));
+      this.preparing.set(query, pending);
     }
-    this.queries.set(query, encoded);
+    // 本次等待超时后仍接收编码结果：下次同一查询直接命中缓存，不反复排队。
+    await within(pending, QUERY_TIMEOUT_MS);
   }
 
   source(query: string): VectorSource | null {
     const vector = this.queries.get(query);
-    if (vector === undefined || this.vectors.size === 0) return null;
+    if (this.stopped || vector === undefined || this.vectors.size === 0) return null;
     return { query: vector, floor: FLOOR, vectorOf: (unit) => this.vectors.get(this.hashOf(unit)) };
   }
 
   snapshot(): SemanticStatus {
-    return { state: this.status, model: this.model, encoded: this.vectors.size, pending: this.queue.length, error: this.error };
+    if (this.status === "ready" && this.encoder?.closed === true) {
+      this.status = "failed";
+      this.error = "编码子进程已退出";
+    }
+    return { state: this.status, model: this.model, encoded: this.vectors.size, pending: this.queue.size, error: this.error };
   }
 
   close(): void {
+    this.stopped = true;
+    this.status = "off";
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.queue.clear();
     this.encoder?.close();
     this.encoder = null;
     this.db?.close();

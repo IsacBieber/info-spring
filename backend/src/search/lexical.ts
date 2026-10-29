@@ -10,7 +10,7 @@ const B = 0.75;
 
 export class LexicalIndex {
   private readonly postings = new Map<string, Map<number, number>>();
-  /** 单位序号 → 单位（删除后留空洞，序号不复用）。 */
+  /** 单位序号 → 单位；空洞太多时整体压紧，保持存活单位的先后顺序。 */
   readonly units: Array<Unit | undefined> = [];
   private readonly lengths: number[] = [];
   private readonly unitTerms: Array<string[] | undefined> = [];
@@ -52,6 +52,28 @@ export class LexicalIndex {
 
   get size(): number {
     return this.live;
+  }
+
+  /** 只搬序号，不重新切词或算分。返回旧序号到新序号，让实体索引一起更新。 */
+  compact(): Map<number, number> | null {
+    if (this.units.length <= Math.max(1024, this.live * 2)) return null;
+    const ordinals = new Map<number, number>();
+    for (let old = 0, next = 0; old < this.units.length; old += 1) {
+      const unit = this.units[old];
+      if (unit === undefined) continue;
+      ordinals.set(old, next);
+      this.units[next] = unit;
+      this.lengths[next] = this.lengths[old] ?? 1;
+      this.unitTerms[next] = this.unitTerms[old];
+      next += 1;
+    }
+    this.units.length = this.live;
+    this.lengths.length = this.live;
+    this.unitTerms.length = this.live;
+    for (const [term, list] of this.postings) {
+      this.postings.set(term, new Map([...list].map(([ordinal, tf]) => [ordinals.get(ordinal)!, tf])));
+    }
+    return ordinals;
   }
 
   /** 一个词有多稀有：ln(1 + (N − df + 0.5)/(df + 0.5))。 */

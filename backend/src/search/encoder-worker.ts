@@ -42,8 +42,10 @@ send({ ready: true, model });
 // 一次只算一个请求（主服务那边已经排好队了）
 let buffer = "";
 let chain = Promise.resolve();
-process.stdin.on("data", (chunk: Buffer) => {
-  buffer += chunk.toString("utf8");
+// 流边界可能落在一个汉字的 UTF-8 字节中间，由流的解码器保留未完成的字节。
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk: string) => {
+  buffer += chunk;
   let newline = buffer.indexOf("\n");
   while (newline >= 0) {
     const line = buffer.slice(0, newline).trim();

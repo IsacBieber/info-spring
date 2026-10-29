@@ -40,6 +40,15 @@ export function blocksToPlainText(blocks: unknown): string {
       const props = block.props ?? {};
       const text = inlineText(block.content);
       switch (block.type) {
+        case "table": {
+          const content = block.content as { rows?: unknown } | null;
+          if (content === null || typeof content !== "object" || !Array.isArray(content.rows)) break;
+          for (const row of content.rows as Array<{ cells?: unknown } | null>) {
+            if (row === null || typeof row !== "object" || !Array.isArray(row.cells)) continue;
+            lines.push(row.cells.map((cell: unknown) => inlineText(Array.isArray(cell) ? cell : [cell])).join("\t"));
+          }
+          break;
+        }
         case "heading":
           lines.push(`${"#".repeat(Math.max(1, Math.min(6, Number(props["level"] ?? 1))))} ${text}`);
           break;

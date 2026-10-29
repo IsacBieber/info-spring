@@ -87,6 +87,12 @@ export interface EntityUnits {
   readonly units: Unit[];
 }
 
+/** 先比较签名；只有实体内容变了，才切正文、展开笔记并分配单位。 */
+function entityUnits(signature: string, build: () => Unit[]): EntityUnits {
+  let units: Unit[] | undefined;
+  return { signature, get units() { return units ??= build(); } };
+}
+
 function unitsOf(kind: EntityKind, id: string, context: string, parts: Array<[Layer, string]>): Unit[] {
   const counters = new Map<Layer, number>();
   const units: Unit[] = [];
@@ -105,32 +111,38 @@ export function recordUnits(state: LibraryState, id: string): EntityUnits | null
   const record = state.records.get(id);
   if (record === undefined || !record.valid) return null;
   const signature = JSON.stringify([record.title, record.purpose, record.keyPoints.map((point) => point.text), record.detail, record.goal, record.progress]);
-  const context = record.purpose.length > 0 ? `《${record.title}》：${record.purpose}` : `《${record.title}》`;
-  const parts: Array<[Layer, string]> = [
-    ["title", record.title],
-    ["purpose", record.purpose],
-    ...record.keyPoints.map((point): [Layer, string] => ["point", point.text]),
-    ["status", [record.goal, record.progress].filter((part): part is string => part !== null && part.length > 0).join("\n")],
-    ...chunkText(record.detail).map((chunk): [Layer, string] => ["detail", chunk]),
-  ];
-  // 标题的上下文只用标题本身；其余层都带上“《标题》：目的”
-  return { signature, units: unitsOf("record", id, context, parts) };
+  return entityUnits(signature, () => {
+    const context = record.purpose.length > 0 ? `《${record.title}》：${record.purpose}` : `《${record.title}》`;
+    const parts: Array<[Layer, string]> = [
+      ["title", record.title],
+      ["purpose", record.purpose],
+      ...record.keyPoints.map((point): [Layer, string] => ["point", point.text]),
+      ["status", [record.goal, record.progress].filter((part): part is string => part !== null && part.length > 0).join("\n")],
+      ...chunkText(record.detail).map((chunk): [Layer, string] => ["detail", chunk]),
+    ];
+    // 标题的上下文只用标题本身；其余层都带上“《标题》：目的”
+    return unitsOf("record", id, context, parts);
+  });
 }
 
 export function sourceUnits(state: LibraryState, id: string): EntityUnits | null {
   const source = state.sources.get(id);
   if (source === undefined) return null;
   const signature = JSON.stringify([source.locator, source.text.length]);
-  const context = `出处：${source.locator}`;
-  const parts: Array<[Layer, string]> = [["title", source.locator], ...chunkText(source.text).map((chunk): [Layer, string] => ["source", chunk])];
-  return { signature, units: unitsOf("source", id, context, parts) };
+  return entityUnits(signature, () => {
+    const context = `出处：${source.locator}`;
+    const parts: Array<[Layer, string]> = [["title", source.locator], ...chunkText(source.text).map((chunk): [Layer, string] => ["source", chunk])];
+    return unitsOf("source", id, context, parts);
+  });
 }
 
 export function noteUnits(state: LibraryState, id: string): EntityUnits | null {
   const note = state.notes.get(id);
   if (note === undefined || note.trashed) return null;
   const signature = `${note.rev}`;
-  const context = `笔记《${note.title}》`;
-  const parts: Array<[Layer, string]> = [["title", note.title], ...chunkText(blocksToPlainText(note.blocks)).map((chunk): [Layer, string] => ["note", chunk])];
-  return { signature, units: unitsOf("note", id, context, parts) };
+  return entityUnits(signature, () => {
+    const context = `笔记《${note.title}》`;
+    const parts: Array<[Layer, string]> = [["title", note.title], ...chunkText(blocksToPlainText(note.blocks)).map((chunk): [Layer, string] => ["note", chunk])];
+    return unitsOf("note", id, context, parts);
+  });
 }
