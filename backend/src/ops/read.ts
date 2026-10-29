@@ -213,7 +213,7 @@ export function search(ctx: OpContext, input: { query: string; limit?: number })
   const semantic = vectors !== null;
   const token = issueToken(ctx, hits.filter((hit) => hit.kind === "record").map((hit) => hit.id));
   if (hits.length === 0) {
-    return { hits, token, weak, semantic, hint: "没有命中。库里可能没有这个说法，也可能术语不同（例如“单例”对“单实验”）：先换关键词，或直接告诉用户“库里没有”。" };
+    return { hits, token, weak, semantic, hint: "没有命中不代表库里没有，也可能只是术语不同（例如“单例”对“单实验”）。先换关键词或向用户确认术语；仍找不到时，说明本次检索未找到相关记录。" };
   }
   const clarify: ClarifyView | undefined =
     outcome.clarify === null

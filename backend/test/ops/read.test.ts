@@ -76,6 +76,21 @@ describe("T-40 读操作", () => {
     }
   });
 
+  test("search：零命中不能据此断言库里没有，仍提示换词或确认术语", () => {
+    const { store, cleanup } = setup();
+    try {
+      const ctx = asAgent(store, "agent:test", AT);
+      expect(search(ctx, { query: "苹果" }).hits.length).toBeGreaterThan(0);
+      const result = search(ctx, { query: "zzzz-no-such-query" });
+      expect(result.hits).toEqual([]);
+      expect(result.weak).toBe(true);
+      expect(result.hint).toContain("没有命中不代表库里没有");
+      expect(result.hint).toContain("确认术语");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("prepare：候选位置、重复标题、未解释缩写", () => {
     const { store, cleanup } = setup();
     try {

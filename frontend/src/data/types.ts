@@ -21,7 +21,7 @@ export type RecordItem = {
   updated: string
 }
 
-export type Relation = { from: string; to: string; type: "supports" | "contradicts" | "supersedes" | "cites" | "related" }
+export type Relation = { id: string; from: string; to: string; type: "supports" | "contradicts" | "supersedes" | "cites" | "related" }
 
 export type HistoryEntry = { at: string; what: string; by: string; note?: string }
 

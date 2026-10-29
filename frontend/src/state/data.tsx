@@ -82,8 +82,8 @@ function toRecord(r: WebRecord): RecordItem {
 function fromSnapshot(s: Snapshot) {
   const records = s.records.map(toRecord)
   const relations: Relation[] = [
-    ...s.relations.map((x) => ({ from: x.from, to: x.to, type: RELATION[x.type] ?? "related" })),
-    ...records.flatMap((r) => (r.supersededBy ? [{ from: r.supersededBy, to: r.id, type: "supersedes" as const }] : [])),
+    ...s.relations.map((x) => ({ id: x.id, from: x.from, to: x.to, type: RELATION[x.type] ?? "related" })),
+    ...records.flatMap((r) => (r.supersededBy ? [{ id: `supersedes-${r.id}`, from: r.supersededBy, to: r.id, type: "supersedes" as const }] : [])),
   ]
   return {
     records,

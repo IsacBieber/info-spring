@@ -6,6 +6,7 @@ import {
 import "@xyflow/react/dist/style.css"
 import ELK from "elkjs/lib/elk.bundled.js"
 import { Focus } from "lucide-react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Section } from "@/components/Section"
 import { TrustDot } from "@/components/TrustDot"
@@ -88,13 +89,15 @@ function GraphInner() {
       if (p && inView.has(p)) out.push({ id: `t-${p}-${id}`, source: p, target: id, kind: "tree" })
     }
     for (const x of relations) {
-      if ((x.type === "supports" || x.type === "contradicts") && inView.has(x.from) && inView.has(x.to)) out.push({ id: `r-${x.from}-${x.to}`, source: x.from, target: x.to, kind: x.type })
+      if ((x.type === "supports" || x.type === "contradicts") && inView.has(x.from) && inView.has(x.to)) out.push({ id: `r-${x.id}`, source: x.from, target: x.to, kind: x.type })
     }
     return out
   }, [ids, inView, d, relations])
 
   // 自动布局只依据归属关系，关联线叠加在上面，避免布局随筛选跳动
   useEffect(() => {
+    let stale = false
+    let frame: number | undefined
     const graph = {
       id: "root",
       layoutOptions: {
@@ -108,9 +111,16 @@ function GraphInner() {
       edges: allEdges.filter((e) => e.kind === "tree").map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] })),
     }
     elk.layout(graph).then((res) => {
+      if (stale) return
       setPositions(Object.fromEntries((res.children ?? []).map((c) => [c.id, { x: c.x ?? 0, y: c.y ?? 0 }])))
-      requestAnimationFrame(() => fitView({ padding: 0.15, duration: 450, minZoom: 0.6, maxZoom: 1.1 }))
+      frame = requestAnimationFrame(() => fitView({ padding: 0.15, duration: 450, minZoom: 0.6, maxZoom: 1.1 }))
+    }).catch(() => {
+      if (!stale) toast.error("关系图布局失败，请切换视图后重试。")
     })
+    return () => {
+      stale = true
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
   }, [ids, allEdges, fitView])
 
   const linked = useMemo(() => {
@@ -136,7 +146,10 @@ function GraphInner() {
   // 交给 React Flow 管理节点状态，保留它测量出的尺寸，线才能连到节点上
   const [nodes, setNodes, onNodesChange] = useNodesState<RecNode>([])
   useEffect(() => {
-    setNodes((prev) => computed.map((n) => ({ ...n, measured: prev.find((p) => p.id === n.id)?.measured })))
+    setNodes((prev) => {
+      const measured = new Map(prev.map((n) => [n.id, n.measured]))
+      return computed.map((n) => ({ ...n, measured: measured.get(n.id) }))
+    })
   }, [computed, setNodes])
 
   const stroke = { tree: "var(--muted-foreground)", supports: "var(--success)", contradicts: "var(--destructive)" }
