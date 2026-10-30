@@ -8,7 +8,7 @@
  *   spring guide <场景>          打印场景说明
  *   spring setup                 建库
  *   spring check | snapshot      自检 / 立刻存一个快照
- *   spring uninstall [--dry-run] [--yes] [--purge-data]   卸干净（库永不自动删）
+ *   spring uninstall [--dry-run] [--yes] [--edit-agent] [--purge-data=<库路径>]   卸干净（库永不自动删）
  *   spring backup [路径] | export [路径]
  *   spring <操作> '<JSON>'       与 MCP 工具一一对应，输出 JSON（子命令加 --json 也输出原始 JSON）
  *
@@ -94,7 +94,8 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
         home,
         dryRun: argv.includes("--dry-run"),
         yes: argv.includes("--yes"),
-        purgeData: argv.includes("--purge-data"),
+        editAgent: argv.includes("--edit-agent"),
+        purgeDataPath: argv.find((arg) => arg.startsWith("--purge-data="))?.slice("--purge-data=".length),
       });
       const removed = steps.filter((step) => step.done).length;
       return say(true, formatSteps(steps), { ok: true, removed, steps }, json);

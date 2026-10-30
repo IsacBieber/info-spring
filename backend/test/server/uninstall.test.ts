@@ -53,6 +53,21 @@ describe("T-94 卸载", () => {
     expect(mcpEntry("- id: mcp-other\n  name: x")).toBeNull();
   });
 
+  test("--yes 但没 --edit-agent：Agent 的指令段和 MCP 注册一个都不动", () => {
+    const { home, env } = fakeHome();
+    const dsh = join(home, ".dsh");
+    mkdirSync(join(dsh, "profiles", "web"), { recursive: true });
+    writeFileSync(join(dsh, "AGENTS.md"), MARKED);
+    writeFileSync(join(dsh, "profiles", "web", "cordis.patch.yml"), "- id: mcp-info-spring\n  name: x\n");
+    mkdirSync(join(home, ".config", "info-spring"), { recursive: true });
+    writeFileSync(join(home, ".config", "info-spring", "config.json"), "{}");
+    mkdirSync(join(home, "info-spring"), { recursive: true });
+    const steps = uninstallSteps({ home: join(home, "info-spring"), dryRun: false, yes: true, editAgent: false }, env);
+    expect(readFileSync(join(dsh, "AGENTS.md"), "utf8")).toContain("info-spring:start");
+    expect(readFileSync(join(dsh, "profiles", "web", "cordis.patch.yml"), "utf8")).toContain("mcp-info-spring");
+    expect(steps.some((step) => step.action.includes("--edit-agent"))).toBe(true);
+  });
+
   test("--dry-run 只报不动手", () => {
     const { home, env } = fakeHome();
     const dsh = join(home, ".dsh");
@@ -63,7 +78,7 @@ describe("T-94 卸载", () => {
     writeFileSync(join(home, ".config", "info-spring", "config.json"), "{}");
     mkdirSync(join(home, "info-spring"), { recursive: true });
 
-    const steps = uninstallSteps({ home: join(home, "info-spring"), dryRun: true, yes: true, purgeData: false }, env);
+    const steps = uninstallSteps({ home: join(home, "info-spring"), dryRun: true, yes: true, editAgent: true }, env);
     expect(steps.some((step) => step.action.includes("会删全局指令段"))).toBe(true);
     expect(readFileSync(join(dsh, "AGENTS.md"), "utf8")).toContain("info-spring");
     expect(existsSync(join(home, ".config", "info-spring", "config.json"))).toBe(true);
@@ -81,7 +96,7 @@ describe("T-94 卸载", () => {
     mkdirSync(library, { recursive: true });
     writeFileSync(join(library, "spring.db"), "data");
 
-    uninstallSteps({ home: library, dryRun: false, yes: true, purgeData: false }, env);
+    uninstallSteps({ home: library, dryRun: false, yes: true, editAgent: true }, env);
     expect(readFileSync(join(dsh, "AGENTS.md"), "utf8")).not.toContain("info-spring");
     expect(readFileSync(join(dsh, "AGENTS.md"), "utf8")).toContain("## 我的规矩");
     expect(readFileSync(join(dsh, "profiles", "web", "cordis.patch.yml"), "utf8")).not.toContain("mcp-info-spring");
@@ -89,13 +104,31 @@ describe("T-94 卸载", () => {
     expect(existsSync(join(library, "spring.db"))).toBe(true); // 数据不动
   });
 
-  test("--purge-data 不带 --yes 时库照样保留", () => {
+  test("连库删必须路径写对：不带 --yes、路径写错、目录不像库，都不删", () => {
     const { home, env } = fakeHome();
     const library = join(home, "info-spring");
     mkdirSync(library, { recursive: true });
     writeFileSync(join(library, "spring.db"), "data");
-    const steps = uninstallSteps({ home: library, dryRun: false, yes: false, purgeData: true }, env);
-    expect(existsSync(join(library, "spring.db"))).toBe(true);
-    expect(steps.some((step) => step.action.includes("保留不动"))).toBe(true);
+    for (const options of [
+      { home: library, dryRun: false, yes: false, editAgent: false, purgeDataPath: library },
+      { home: library, dryRun: false, yes: true, editAgent: false, purgeDataPath: "/tmp/别的地方" },
+      { home: library, dryRun: false, yes: true, editAgent: false, purgeDataPath: join(home, "空目录") },
+    ]) {
+      const steps = uninstallSteps(options, env);
+      expect(existsSync(join(library, "spring.db"))).toBe(true);
+      expect(steps.some((step) => step.action.includes("保留不动"))).toBe(true);
+    }
+    const wrong = uninstallSteps({ home: library, dryRun: false, yes: true, editAgent: false, purgeDataPath: "/tmp/别的地方" }, env);
+    expect(wrong.find((step) => step.action.includes("保留不动"))?.detail ?? "").toContain("不一致");
+  });
+
+  test("路径写对且 --yes：才真的连库删", () => {
+    const { home, env } = fakeHome();
+    const library = join(home, "info-spring");
+    mkdirSync(library, { recursive: true });
+    writeFileSync(join(library, "spring.db"), "data");
+    const steps = uninstallSteps({ home: library, dryRun: false, yes: true, editAgent: true, purgeDataPath: library }, env);
+    expect(existsSync(library)).toBe(false);
+    expect(steps.some((step) => step.action.includes("已删知识库"))).toBe(true);
   });
 });

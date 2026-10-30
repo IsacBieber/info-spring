@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -17,10 +17,12 @@ export interface UninstallOptions {
   readonly home: string;
   /** 只看看要做什么，不动手。 */
   readonly dryRun: boolean;
-  /** 允许改 Agent 的配置与指令文件。 */
+  /** 允许做会动文件的事：停服务、删程序配置。 */
   readonly yes: boolean;
-  /** 连库一起删（必须同时 --yes）。 */
-  readonly purgeData: boolean;
+  /** 允许改 Agent 自己的配置与指令文件（删标记段、删 MCP 注册）。单独一个开关，免得手滑。 */
+  readonly editAgent: boolean;
+  /** 连库一起删：必须写成 `--purge-data=<库的完整路径>`，且和实际库路径完全一致才动手。 */
+  readonly purgeDataPath?: string | undefined;
 }
 
 export interface UninstallStep {
@@ -105,7 +107,7 @@ function removeLines(text: string, from: number, to: number): string {
 }
 
 /** 服务进程还活着吗：活着就停掉，并删 lock。 */
-function stopService(home: string, dryRun: boolean): UninstallStep {
+function stopService(home: string, dryRun: boolean, yes: boolean): UninstallStep {
   const lock = join(home, "service.lock");
   if (!existsSync(lock)) return { action: "常驻服务", path: lock, done: false, detail: "没有在跑" };
   let pid: number | undefined;
@@ -115,7 +117,14 @@ function stopService(home: string, dryRun: boolean): UninstallStep {
   } catch {
     // lock 坏了：当没有
   }
-  if (dryRun) return { action: "常驻服务", path: lock, done: false, detail: pid === undefined ? "会删 lock" : `会停进程 ${pid} 并删 lock` };
+  if (dryRun || !yes) {
+    return {
+      action: yes ? "常驻服务" : "常驻服务（需要 --yes 才动手）",
+      path: lock,
+      done: false,
+      detail: pid === undefined ? "会删 lock" : `会停进程 ${pid} 并删 lock`,
+    };
+  }
   if (pid !== undefined) {
     try {
       process.kill(pid, "SIGTERM");
@@ -127,14 +136,28 @@ function stopService(home: string, dryRun: boolean): UninstallStep {
   return { action: "常驻服务", path: lock, done: true, detail: pid === undefined ? "已删 lock" : `已停进程 ${pid}，删了 lock` };
 }
 
+/** 路径比较用真实路径，免得 ~ 和软链接写法不同被当成两个地方。 */
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 export function uninstallSteps(options: UninstallOptions, env: NodeJS.ProcessEnv = process.env): UninstallStep[] {
-  const steps: UninstallStep[] = [stopService(options.home, options.dryRun)];
+  const steps: UninstallStep[] = [stopService(options.home, options.dryRun, options.yes)];
 
   const configHome = env["XDG_CONFIG_HOME"] ?? join(env["HOME"] ?? homedir(), ".config");
   const config = join(configHome, "info-spring", "config.json");
   if (existsSync(config)) {
-    if (!options.dryRun) rmSync(config, { force: true });
-    steps.push({ action: options.dryRun ? "会删程序配置" : "已删程序配置", path: config, done: !options.dryRun });
+    if (!options.dryRun && options.yes) rmSync(config, { force: true });
+    const removedConfig = !options.dryRun && options.yes;
+    steps.push({
+      action: removedConfig ? "已删程序配置" : options.yes ? "会删程序配置" : "程序配置（需要 --yes 才动手）",
+      path: config,
+      done: removedConfig,
+    });
   }
 
   for (const file of instructionFiles(env)) {
@@ -142,8 +165,8 @@ export function uninstallSteps(options: UninstallOptions, env: NodeJS.ProcessEnv
     const text = readFileSync(file, "utf8");
     const range = markerRange(text);
     if (range === null) continue;
-    if (!options.yes) {
-      steps.push({ action: "全局指令段（需要 --yes 才动手）", path: file, done: false, detail: `第 ${range.from}–${range.to} 行，可整段删` });
+    if (!options.yes || !options.editAgent) {
+      steps.push({ action: "全局指令段（需要 --yes --edit-agent 才动手）", path: file, done: false, detail: `第 ${range.from}–${range.to} 行，可整段删` });
       continue;
     }
     if (!options.dryRun) writeFileSync(file, stripMarkedBlock(text));
@@ -154,8 +177,8 @@ export function uninstallSteps(options: UninstallOptions, env: NodeJS.ProcessEnv
     const text = readFileSync(file, "utf8");
     const entry = mcpEntry(text);
     if (entry === null) continue;
-    if (!options.yes) {
-      steps.push({ action: "MCP 注册（需要 --yes 才动手）", path: file, done: false, detail: `第 ${entry.from}–${entry.to} 行` });
+    if (!options.yes || !options.editAgent) {
+      steps.push({ action: "MCP 注册（需要 --yes --edit-agent 才动手）", path: file, done: false, detail: `第 ${entry.from}–${entry.to} 行` });
       continue;
     }
     if (!options.dryRun) writeFileSync(file, removeLines(text, entry.from, entry.to));
@@ -163,16 +186,25 @@ export function uninstallSteps(options: UninstallOptions, env: NodeJS.ProcessEnv
   }
 
   if (existsSync(options.home)) {
-    if (options.purgeData && options.yes && !options.dryRun) {
+    // 连库删必须两条都对上：--yes，且 --purge-data 写的就是这个库的完整路径，且它确实是库（有 spring.db）
+    const asked = options.purgeDataPath;
+    const same = asked !== undefined && asked !== "" && realPathOf(asked) === realPathOf(options.home);
+    const isLibrary = existsSync(join(options.home, "spring.db"));
+    if (asked !== undefined && same && options.yes && isLibrary && !options.dryRun) {
       rmSync(options.home, { recursive: true, force: true });
-      steps.push({ action: "已删知识库（数据）", path: options.home, done: true, detail: "用了 --purge-data，数据没了" });
+      steps.push({ action: "已删知识库（数据）", path: options.home, done: true, detail: "路径核对一致，数据没了" });
     } else {
-      steps.push({
-        action: "知识库（数据）保留不动",
-        path: options.home,
-        done: false,
-        detail: options.purgeData ? "需要同时 --yes 才删" : "要删得显式加 --purge-data --yes",
-      });
+      const why =
+        asked === undefined
+          ? "要删得写成 --purge-data=<库的完整路径>，再加 --yes"
+          : !same
+            ? `--purge-data 写的是 ${asked}，和实际库 ${options.home} 不一致，没删`
+            : !isLibrary
+              ? "这个目录里没有 spring.db，不像库，没删"
+              : options.yes
+                ? "需要同时 --yes 才删"
+                : "需要同时 --yes 才删";
+      steps.push({ action: "知识库（数据）保留不动", path: options.home, done: false, detail: why });
     }
   }
 
