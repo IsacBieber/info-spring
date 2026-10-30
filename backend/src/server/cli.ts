@@ -8,6 +8,7 @@
  *   spring guide <场景>          打印场景说明
  *   spring setup                 建库
  *   spring check | snapshot      自检 / 立刻存一个快照
+ *   spring uninstall [--dry-run] [--yes] [--purge-data]   卸干净（库永不自动删）
  *   spring backup [路径] | export [路径]
  *   spring <操作> '<JSON>'       与 MCP 工具一一对应，输出 JSON（子命令加 --json 也输出原始 JSON）
  *
@@ -23,6 +24,7 @@ import { McpConnection, startMcpServer } from "./mcp";
 import { disableSemantic, enableSemantic } from "../search/semantic";
 import { startService } from "./service";
 import { SCENE_TEXT, type Scene } from "./tools";
+import { formatSteps, uninstallSteps } from "./uninstall";
 import { defaultWebRoot } from "./web-files";
 
 /** 库在哪：SPRING_HOME > 设置页保存的位置 > ~/info-spring。 */
@@ -47,7 +49,8 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
   const argv = rawArgv.filter((arg) => arg !== "--json");
   const command = argv[0] ?? "";
   const home = libraryHome();
-  mkdirSync(home, { recursive: true });
+  // 卸载不能顺手把库目录建出来（否则“删干净”当场又长出空目录）
+  if (command !== "uninstall") mkdirSync(home, { recursive: true });
   switch (command) {
     case "serve": {
       const library = Library.open(join(home, "spring.db"));
@@ -84,6 +87,17 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
       const events = library.eventCount();
       library.close();
       return say(true, `库已就绪：${home}（已有 ${events} 条事件）`, { ok: true, home, events }, json);
+    }
+    case "uninstall": {
+      // 卸干净：停服务、删程序配置、删标记段与 MCP 注册；库永不自动删
+      const steps = uninstallSteps({
+        home,
+        dryRun: argv.includes("--dry-run"),
+        yes: argv.includes("--yes"),
+        purgeData: argv.includes("--purge-data"),
+      });
+      const removed = steps.filter((step) => step.done).length;
+      return say(true, formatSteps(steps), { ok: true, removed, steps }, json);
     }
     case "backup":
     case "export": {
