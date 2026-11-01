@@ -13,13 +13,13 @@ import { toolInputSchema } from "./schemas";
 import { SCENE_TEXT, SERVER_INSTRUCTIONS, TOOLS, type Scene } from "./tools";
 
 /** 说明版本：说明文字改了，同一连接里也重新给一次。 */
-export const GUIDE_VERSION = "v2";
+export const GUIDE_VERSION = "v3";
 
 /** Agent 接入第 3 节：哪个工具第一次被调用时附上哪个场景的说明。除 guide 外每个工具都有归属。 */
 export function sceneOfTool(tool: string): Scene | null {
   if (tool === "guide") return null;
   if (tool === "review_start" || tool === "queue" || tool.startsWith("review_")) return "复核";
-  if (tool === "trees" || tool === "path" || tool === "search") return "接续";
+  if (tool === "trees" || tool === "outline" || tool === "path" || tool === "search") return "接续";
   return "工作";
 }
 

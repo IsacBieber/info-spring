@@ -30,15 +30,15 @@ describe("M9 入口与服务", () => {
     }
   });
 
-  test("T-71 16 个工具，名称齐全", () => {
-    expect(TOOLS).toHaveLength(16);
+  test("T-71 17 个工具，名称齐全", () => {
+    expect(TOOLS).toHaveLength(17);
     expect([...TOOLS.map((tool) => tool.name)].sort()).toEqual(
       [
-        "commit", "guide", "note", "path", "prepare", "queue", "read", "review_finish", "review_go",
+        "commit", "guide", "note", "outline", "path", "prepare", "queue", "read", "review_finish", "review_go",
         "review_next", "review_pause", "review_start", "review_status", "review_submit", "search", "trees",
       ].sort(),
     );
-    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(16);
+    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(17);
   });
 
   test("T-72 场景说明：同一连接第一次给全文，之后给提醒；新连接重新给", async () => {

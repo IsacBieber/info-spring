@@ -25,10 +25,10 @@ function sceneTexts(): string[] {
 }
 
 describe("M13 MCP SDK 与逐字文本", () => {
-  test("T-71 工具描述与 Agent 接入第 2 节逐字一致（16 个）", () => {
+  test("T-71 工具描述与 Agent 接入第 2 节逐字一致（17 个）", () => {
     const expected = toolDescriptions();
-    expect(TOOLS).toHaveLength(16);
-    expect(expected.size).toBe(16);
+    expect(TOOLS).toHaveLength(17);
+    expect(expected.size).toBe(17);
     for (const tool of TOOLS) {
       expect({ name: tool.name, description: tool.description }).toEqual({
         name: tool.name,

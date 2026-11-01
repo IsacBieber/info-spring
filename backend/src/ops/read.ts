@@ -2,8 +2,8 @@
  * 读操作（操作与接口 2.1）：trees / path / read / search / prepare / note。全部直接读内存状态。
  * 每个读操作都发读取令牌（B4/B5 的输入）。
  */
-import type { PathEntry, PathResponse, ReadResponse, RecordView, TreesResponse } from "../../../shared/schema/api";
-import { abbreviationsIn, explainedIn, normalizeText, textWidth } from "../../../shared/text";
+import type { OutlineCard, OutlineResponse, PathEntry, PathResponse, ReadResponse, RecordView, TreesResponse } from "../../../shared/schema/api";
+import { abbreviationsIn, detailSections, explainedIn, normalizeText, recordLinks, textWidth } from "../../../shared/text";
 import { allRoots, childrenOf, isRoot, type LibraryState, type RecordState } from "../engine/state";
 import { issueToken, type OpContext } from "./context";
 import { blocksToPlainText } from "./notes";
@@ -36,6 +36,18 @@ export function orphans(state: LibraryState, roots: ReadonlyMap<string, string |
   return [...roots].filter(([, root]) => root === null).map(([id]) => id).sort();
 }
 
+/** 进展里链接的记录，写进展之后改过（语义版本变了）或已失效的：这几行可能过时（E10）。 */
+export function staleProgressLinks(state: LibraryState, record: RecordState): string[] {
+  if (record.progress === null) return [];
+  const versions = new Map((record.basis ?? []).map((basis) => [basis.record_id, basis.semantic_version]));
+  return [...recordLinks(record.progress)].filter((id) => {
+    const linked = state.records.get(id);
+    if (linked === undefined || !linked.valid) return true;
+    const version = versions.get(id);
+    return version !== undefined && version !== linked.semantic;
+  }).sort();
+}
+
 // ---- trees ----------------------------------------------------------------
 
 export function trees(ctx: OpContext): TreesResponse {
@@ -48,7 +60,7 @@ export function trees(ctx: OpContext): TreesResponse {
   }
   const result = [...state.records.values()]
     .filter(isRoot)
-    .map((record) => ({ record_id: record.id, title: record.title, goal: record.goal, progress: record.progress, last_activity: last.get(record.id) ?? 0 }))
+    .map((record) => ({ record_id: record.id, title: record.title, goal: record.goal, progress: record.progress, stale: staleProgressLinks(state, record), last_activity: last.get(record.id) ?? 0 }))
     .sort((left, right) => right.last_activity - left.last_activity || (left.record_id < right.record_id ? -1 : 1));
   return { trees: result, orphans: orphans(state, roots), token: issueToken(ctx, result.map((tree) => tree.record_id)) };
 }
@@ -85,7 +97,7 @@ export function path(ctx: OpContext, input: { root: string; from?: number; max_c
     const entry: PathEntry = record.valid
       ? { record_id: record.id, title: record.title, purpose: record.purpose, key_points: record.keyPoints.map((keyPoint) => keyPoint.text), detail: record.detail, superseded_by: null }
       : { record_id: record.id, title: record.title, purpose: "", key_points: [], detail: "", superseded_by: record.supersededBy };
-    const cost = textWidth(`${entry.title}${entry.purpose}${entry.detail}`);
+    const cost = textWidth(`${entry.title}${entry.purpose}${entry.key_points.join("")}${entry.detail}`);
     if (entries.length > 0 && used + cost > maxChars) {
       nextFrom = index;
       break;
@@ -96,9 +108,77 @@ export function path(ctx: OpContext, input: { root: string; from?: number; max_c
   return { root_id: input.root, entries, next_from: nextFrom, token: issueToken(ctx, entries.map((entry) => entry.record_id)) };
 }
 
+// ---- outline ----------------------------------------------------------------
+
+/** 目录默认展开几层（根下第 1 层是子卡）。 */
+export const OUTLINE_DEPTH = 2;
+
+/** 子树里一共有几条记录（不含自己）。 */
+function descendantCount(state: LibraryState, id: string, seen: Set<string> = new Set([id])): number {
+  let count = 0;
+  for (const child of childrenOf(state, id)) {
+    if (seen.has(child.id)) continue;
+    seen.add(child.id);
+    count += 1 + descendantCount(state, child.id, seen);
+  }
+  return count;
+}
+
+/**
+ * 目录（E10）：从任一条记录往下按树的顺序列卡面，只给标题和一句“这是在做什么”；
+ * 超过展开深度的子树折叠成计数，要看就以那张卡为根再调一次。被取代的只留一行指向。
+ */
+export function outline(ctx: OpContext, input: { root: string; depth?: number }): OutlineResponse {
+  const state = ctx.library.state;
+  const root = state.records.get(input.root);
+  const maxDepth = Math.max(1, input.depth ?? OUTLINE_DEPTH);
+  const cards: OutlineCard[] = [];
+  const seen = new Set<string>([input.root]);
+  const visit = (id: string, depth: number): void => {
+    for (const child of childrenOf(state, id)) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      const children = childrenOf(state, child.id).length;
+      const folded = depth === maxDepth && children > 0 ? descendantCount(state, child.id) : 0;
+      cards.push({
+        record_id: child.id,
+        depth,
+        title: child.title,
+        purpose: child.valid ? child.purpose : "",
+        trust: trustOf(child),
+        children,
+        ...(folded > 0 ? { folded } : {}),
+        superseded_by: child.supersededBy,
+      });
+      if (depth < maxDepth) visit(child.id, depth + 1);
+    }
+  };
+  if (root !== undefined) visit(root.id, 1);
+  return {
+    root_id: input.root,
+    goal: root?.goal ?? null,
+    progress: root?.progress ?? null,
+    stale: root === undefined ? [] : staleProgressLinks(state, root),
+    cards,
+    token: issueToken(ctx, [...(root === undefined ? [] : [root.id]), ...cards.map((card) => card.record_id)]),
+  };
+}
+
 // ---- read ------------------------------------------------------------------
 
-export function recordView(state: LibraryState, record: RecordState, includeSources: boolean): RecordView {
+export type ReadLevel = "要点" | "全文";
+
+/** 小节编号：记录编号#第几节（从 1 数）。 */
+export function sectionHandle(recordId: string, index: number): string {
+  return `${recordId}#${index + 1}`;
+}
+
+function parseHandle(id: string): { recordId: string; section: number | null } {
+  const match = /^(.+)#(\d+)$/u.exec(id);
+  return match === null ? { recordId: id, section: null } : { recordId: match[1] ?? id, section: Number(match[2]) - 1 };
+}
+
+export function recordView(state: LibraryState, record: RecordState, includeSources: boolean, level: ReadLevel = "全文"): RecordView {
   const relations = [...state.relationsOf.get(record.id)].sort().flatMap((id) => {
     const relation = state.relations.get(id);
     return relation === undefined ? [] : [{ relation_id: relation.id, type: relation.type, from: relation.from, to: relation.to, reason: relation.reason }];
@@ -109,7 +189,9 @@ export function recordView(state: LibraryState, record: RecordState, includeSour
     title: record.title,
     purpose: record.purpose,
     key_points: record.keyPoints.map((keyPoint) => ({ kp_id: keyPoint.kp_id, text: keyPoint.text, cite: keyPoint.cite ?? null })),
-    detail: record.detail,
+    ...(level === "全文"
+      ? { detail: record.detail }
+      : { sections: detailSections(record.detail).map((section, index) => ({ handle: sectionHandle(record.id, index), head: section.head, chars: textWidth(section.text) })) }),
     goal: record.goal,
     progress: record.progress,
     parent_id: record.parent,
@@ -131,14 +213,25 @@ export function recordView(state: LibraryState, record: RecordState, includeSour
   };
 }
 
-export function read(ctx: OpContext, input: { ids: readonly string[]; include_sources?: boolean }): ReadResponse {
+/**
+ * 读记录。level 默认“全文”（改之前要读全文）；“要点”只给卡面、关键结论和正文各节的小标题。
+ * 编号写成 r180#3 时只取那一节正文，连同这条记录的要点。
+ */
+export function read(ctx: OpContext, input: { ids: readonly string[]; include_sources?: boolean; level?: ReadLevel }): ReadResponse {
   const state = ctx.library.state;
   const records: RecordView[] = [];
   const missing: string[] = [];
   for (const id of input.ids) {
-    const record = state.records.get(id);
-    if (record === undefined) missing.push(id);
-    else records.push(recordView(state, record, input.include_sources === true));
+    const { recordId, section } = parseHandle(id);
+    const record = state.records.get(recordId);
+    const sections = section === null || record === undefined ? [] : detailSections(record.detail);
+    const picked = section === null ? undefined : sections[section];
+    if (record === undefined || (section !== null && picked === undefined)) {
+      missing.push(id);
+      continue;
+    }
+    const view = recordView(state, record, input.include_sources === true, section === null ? input.level ?? "全文" : "要点");
+    records.push(picked === undefined || section === null ? view : { ...view, section: { handle: sectionHandle(record.id, section), head: picked.head, text: picked.text } });
   }
   return { records, missing, token: issueToken(ctx, records.map((record) => record.record_id)) };
 }
@@ -160,6 +253,8 @@ export interface SearchHitView {
   readonly path: string[];
   /** 命中的一两处：哪一层、哪段话。 */
   readonly evidence: Array<{ where: string; text: string }>;
+  /** 记录命中在正文时，命中那一节的编号（如 r180#3），用 read 直接取这一节；其余为记录编号。 */
+  readonly open: string;
 }
 
 export interface ClarifyView {
@@ -185,6 +280,30 @@ function titleOf(state: LibraryState, kind: "record" | "source" | "note", id: st
   return state.notes.get(id)?.title ?? "";
 }
 
+/** 片段对小节时比的长度：够长才不会在几节里都出现。 */
+const PIECE = 12;
+
+/**
+ * 正文命中的片段落在哪一节。片段是压平空白、可能带省略号的摘录，命中词在第 30 字附近（excerpt），
+ * 所以从命中处往两边取一小段去各节里找，先找到的那节就是。
+ */
+function openHandle(state: LibraryState, hit: { kind: string; id: string; evidence: ReadonlyArray<{ layer: string; text: string }> }): string {
+  const first = hit.evidence[0];
+  const record = hit.kind === "record" ? state.records.get(hit.id) : undefined;
+  if (record === undefined || first === undefined || first.layer !== "detail") return hit.id;
+  const flat = (text: string): string => text.replace(/\s+/gu, " ").trim();
+  const sections = detailSections(record.detail).map((section) => flat(section.text));
+  const core = Array.from(first.text.replace(/^…|…$/gu, ""));
+  const anchor = first.text.startsWith("…") ? 30 : 0;
+  const offsets = core.slice(0, Math.max(1, core.length - PIECE + 1)).map((_, offset) => offset).sort((left, right) => Math.abs(left - anchor) - Math.abs(right - anchor));
+  for (const offset of offsets) {
+    const piece = core.slice(offset, offset + PIECE).join("");
+    const index = sections.findIndex((section) => section.includes(piece));
+    if (index >= 0) return sectionHandle(hit.id, index);
+  }
+  return hit.id;
+}
+
 function pathTitles(state: LibraryState, kind: "record" | "source" | "note", id: string): string[] {
   if (kind !== "record") return [];
   return pathTo(state, id).slice(0, -1).map((ancestor) => state.records.get(ancestor)?.title ?? ancestor);
@@ -207,6 +326,7 @@ export function search(ctx: OpContext, input: { query: string; limit?: number })
       where: evidence[0]?.where ?? "",
       path: pathTitles(state, hit.kind, hit.id),
       evidence,
+      open: openHandle(state, hit),
     };
   });
   const weak = hits.every((hit) => hit.mode === "weak");

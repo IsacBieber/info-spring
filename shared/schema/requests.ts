@@ -257,6 +257,8 @@ export interface CommitReceipt {
   readonly warnings: readonly ErrorDetail[];
   /** H3：与新内容引了重叠原文的全部记录，加检索最相关的 3 条。 */
   readonly related?: readonly RelatedRecord[];
+  /** 新建记录写法上不利于目录和检索的地方（只提醒）：记录编号 → 提醒，可再用 revise 改。 */
+  readonly advice?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface RelatedRecord {

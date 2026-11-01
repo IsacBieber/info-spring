@@ -710,3 +710,67 @@ export function bigrams(text: string): Set<string> {
   if (grams.size === 0) for (const char of chars) grams.add(char);
   return grams;
 }
+
+// ---------------------------------------------------------------------------
+// 卡片：正文小节、进展索引（按层取内容，E10、C15）
+// ---------------------------------------------------------------------------
+
+export interface DetailSection {
+  /** 小标题：Markdown 标题、段首“××：”的标签，或第一句（太长截断）。 */
+  readonly head: string;
+  readonly text: string;
+}
+
+/** 段首标签最长几个字（“代理独立：”“网络与防滥用：”这一类）。 */
+const SECTION_LABEL_MAX = 16;
+/** 没有标签时，用第一句当小标题，最多显示几个字。 */
+const SECTION_HEAD_MAX = 24;
+
+function sectionHead(text: string): string {
+  const label = /^([^：:\n。！？；!?;]{1,16})[：:]/u.exec(text)?.[1]?.trim();
+  if (label !== undefined && charCount(label) <= SECTION_LABEL_MAX) return label;
+  const first = Array.from(splitSentences(text)[0] ?? text);
+  return first.length <= SECTION_HEAD_MAX ? first.join("") : `${first.slice(0, SECTION_HEAD_MAX).join("")}…`;
+}
+
+/** 正文按段切成小节：空行分段，Markdown 标题另起一节。读卡片时按小节取，检索命中也落到小节上。 */
+export function detailSections(detail: string): DetailSection[] {
+  const sections: DetailSection[] = [];
+  for (const block of detail.split(/\n\s*\n|\n(?=#{1,6}\s)/u)) {
+    const trimmed = block.trim();
+    if (trimmed.length === 0) continue;
+    const heading = /^#{1,6}\s+(.+)\n?([\s\S]*)$/u.exec(trimmed);
+    if (heading !== null) {
+      const body = (heading[2] ?? "").trim();
+      sections.push({ head: (heading[1] ?? "").trim(), text: body.length > 0 ? body : (heading[1] ?? "").trim() });
+    } else {
+      sections.push({ head: sectionHead(trimmed), text: trimmed });
+    }
+  }
+  return sections;
+}
+
+export type ProgressKind = "现状" | "下一步" | "未决";
+export const PROGRESS_KINDS: readonly ProgressKind[] = ["现状", "下一步", "未决"];
+
+export interface ProgressLine {
+  readonly kind: ProgressKind;
+  readonly text: string;
+  readonly links: string[];
+}
+
+const PROGRESS_LINE = /^\s*(?:[-*•]\s*)?(现状|下一步|未决)[：:]\s*(\S.*)$/u;
+
+/** 进展索引：每行“现状：……[[r12]]”“下一步：……”“未决：……”。有一行不合格式就返回 null（旧的整段写法）。 */
+export function parseProgress(progress: string): ProgressLine[] | null {
+  const lines = progress.split("\n").filter((line) => line.trim().length > 0);
+  if (lines.length === 0) return null;
+  const parsed: ProgressLine[] = [];
+  for (const line of lines) {
+    const match = PROGRESS_LINE.exec(line);
+    if (match === null) return null;
+    const text = (match[2] ?? "").trim();
+    parsed.push({ kind: match[1] as ProgressKind, text, links: [...recordLinks(text)] });
+  }
+  return parsed;
+}

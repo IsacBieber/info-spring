@@ -201,6 +201,8 @@ export function resolveRequest(request: CommitRequest, options: ResolveOptions):
   const recordByTemp = new Map<string, string>();
   const createdByTemp = new Map<string, string>();
   const resolveRecord = (reference: string): string => recordByTemp.get(reference) ?? reference;
+  /** 进展里链接同批新建的记录写 [[$r1]]，落库前换成正式编号。 */
+  const resolveLinks = (text: string): string => text.replace(/\[\[(\$[^[\]\s]+)\]\]/gu, (whole, temp: string) => (recordByTemp.has(temp) ? `[[${resolveRecord(temp)}]]` : whole));
 
   const ops: PlannedOp[] = [];
   for (const op of request.ops) {
@@ -220,7 +222,7 @@ export function resolveRequest(request: CommitRequest, options: ResolveOptions):
             ? null
             : {
                 goal: op.root_state.goal,
-                progress: op.root_state.progress,
+                progress: resolveLinks(op.root_state.progress),
                 basis: resolveBasis(op.root_state.basis, recordByTemp),
               };
         ops.push({
@@ -309,7 +311,7 @@ export function resolveRequest(request: CommitRequest, options: ResolveOptions):
           op: "update_root_state",
           recordId: resolveRecord(op.record),
           goal: op.goal,
-          progress: op.progress,
+          progress: resolveLinks(op.progress),
           basis: resolveBasis(op.basis, recordByTemp),
         });
         break;

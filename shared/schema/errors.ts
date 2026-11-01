@@ -127,6 +127,11 @@ export const ERRORS = {
     reason: "更新进展引用的依据无效或已过时",
     next: "用 `read` 读当前有效的依据记录，改引它们",
   },
+  PROGRESS_FORMAT: {
+    kind: "拒绝",
+    reason: "当前进展没写成索引（附不合格的行）",
+    next: "每行一句，以“现状：”“下一步：”“未决：”开头；现状行用 [[记录编号]] 链接依据记录，链接到的记录都列进 basis",
+  },
   TOPIC_MISSING_CHILD: {
     kind: "拒绝",
     reason: "主题记录没链接到全部子记录（附缺的）",

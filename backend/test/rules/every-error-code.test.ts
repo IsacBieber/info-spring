@@ -188,7 +188,8 @@ const CASES: Readonly<Record<string, Case>> = {
   },
   NUMBER_NOT_IN_QUOTE: { trigger: ({ store }) => commitOutcome(store, request(store, ["R"], [validCreate({ key_points: [{ text: "苹果有 3 种甜法", cite: { source: "$s1", quote: "会上说苹果很甜" } }] })])) },
   SIMILAR_EXISTS: { trigger: ({ store }) => commitOutcome(store, request(store, ["R"], [validCreate({ title: "记录B" })])) },
-  BASIS_INVALID: { trigger: ({ store }) => commitOutcome(store, { token: token(store, ["R", "A"]), ops: [{ op: "update_root_state", record: "R", goal: "新目标", progress: "新进展", basis: [{ record: "A", semantic_version: 99 }] }] }) },
+  BASIS_INVALID: { trigger: ({ store }) => commitOutcome(store, { token: token(store, ["R", "A"]), ops: [{ op: "update_root_state", record: "R", goal: "新目标", progress: "现状：新进展 [[A]]", basis: [{ record: "A", semantic_version: 99 }] }] }) },
+  PROGRESS_FORMAT: { trigger: ({ store }) => commitOutcome(store, { token: token(store, ["R"]), ops: [{ op: "update_root_state", record: "R", goal: "新目标", progress: "现状：没有链接依据记录", basis: [] }] }) },
   TOPIC_MISSING_CHILD: {
     extra: Array.from({ length: 13 }, (_, index) => record(`W${index}`, "R")),
     trigger: ({ store }) =>
@@ -231,7 +232,7 @@ const CASES: Readonly<Record<string, Case>> = {
     ],
     trigger: ({ store }) => commitOutcome(store, { token: token(store, ["A", "B"]), ops: [{ op: "relate", type: "矛盾", from: "A", to: "B", reason: "说法冲突", cite: { source: "s1", quote: "今天天气不错" } }] }),
   },
-  ASK_TREE_CHANGE: { trigger: ({ store }) => commitOutcome(store, request(store, [], [validCreate({ parent: null, root_state: { goal: "新目标", progress: "新进展", basis: [] } })])) },
+  ASK_TREE_CHANGE: { trigger: ({ store }) => commitOutcome(store, request(store, [], [validCreate({ parent: null, root_state: { goal: "新目标", progress: "下一步：新进展", basis: [] } })])) },
   QUESTION_MISMATCH: { trigger: ({ store }) => commitOutcome(store, { ...request(store, ["R"], [validCreate()]), answers: { q404: "好的" } }) },
   AUDIT_INCOMPLETE: {
     setup: ({ store }) => reviewBlock(store),

@@ -287,7 +287,7 @@ describe("T-30 反向构造（M4 覆盖的错误码）", () => {
     try {
       const request = {
         token: tokenFor(store, ["r1", "r2"]),
-        ops: [{ op: "update_root_state", record: "r1", goal: "新目标", progress: "新进展", basis: [{ record: "r2", semantic_version: 99 }] }],
+        ops: [{ op: "update_root_state", record: "r1", goal: "新目标", progress: "现状：新进展 [[r2]]", basis: [{ record: "r2", semantic_version: 99 }] }],
       };
       expectOneError(store, request, "BASIS_INVALID");
     } finally {

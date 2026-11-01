@@ -13,6 +13,7 @@ import {
   findQuote,
   isOneSentence,
   normalizeText,
+  parseProgress,
   recordLinks,
   splitSentences,
   textWidth,
@@ -213,6 +214,39 @@ const C10: Rule = {
   },
 };
 
+/**
+ * C15：写进展时写成索引——每行以“现状：”“下一步：”“未决：”开头、一行不超过一条关键结论的长度；
+ * 现状行至少链接一条记录；链接到的记录要么列在 basis 里（C10 再查有效和版本），要么是同批新建的。
+ */
+const C15: Rule = {
+  id: "C15",
+  group: "C",
+  check(ctx) {
+    return ctx.ops.flatMap((op, index): Finding[] => {
+      const state = op.op === "update_root_state" ? op : op.op === "create" ? op.rootState : null;
+      if (state === null || state === undefined) return [];
+      const at = op.op === "create" ? `ops[${index}].root_state.progress` : `ops[${index}].progress`;
+      const lines = state.progress.split("\n").filter((line) => line.trim().length > 0);
+      const parsed = parseProgress(state.progress);
+      if (parsed === null) {
+        const bad = lines.filter((line) => parseProgress(line) === null);
+        return [{ kind: "error", code: "PROGRESS_FORMAT", at, extras: { lines: bad } }];
+      }
+      const basis = new Set(state.basis.map((item) => item.record_id));
+      const findings: Finding[] = [];
+      parsed.forEach((line, row) => {
+        const problems: string[] = [];
+        if (line.kind === "现状" && line.links.length === 0) problems.push("现状行没有链接依据记录");
+        const unlisted = line.links.filter((id) => !basis.has(id) && !ctx.isNew(id));
+        if (unlisted.length > 0) problems.push(`链接的 ${unlisted.join("、")} 没列进 basis`);
+        if (textWidth(line.text) > KEY_POINT_MAX) problems.push(`超过 ${KEY_POINT_MAX} 字宽`);
+        if (problems.length > 0) findings.push({ kind: "error", code: "PROGRESS_FORMAT", at, extras: { line: lines[row], problems } });
+      });
+      return findings;
+    });
+  },
+};
+
 /** 主题记录：同批新建、且把至少两条原有的兄弟记录移到它下面（由程序从操作认出）。 */
 function topics(ctx: CheckContext): Map<string, { index: number; moved: string[] }> {
   const result = new Map<string, { index: number; moved: string[] }>();
@@ -297,4 +331,4 @@ const C14: Rule = {
   },
 };
 
-export const C_RULES: readonly Rule[] = [C1, C2, C3, C4, C5, C6, C7, C8, C10, C11, C12, C13, C14];
+export const C_RULES: readonly Rule[] = [C1, C2, C3, C4, C5, C6, C7, C8, C10, C11, C12, C13, C14, C15];

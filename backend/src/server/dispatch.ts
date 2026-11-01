@@ -67,7 +67,7 @@ function allowedFields(op: string): string[] {
 /** 参数写错时，告诉它先看哪个场景的说明。 */
 function sceneHint(op: string): string {
   if (op === "queue" || op.startsWith("review_")) return "复核";
-  if (op === "trees" || op === "path" || op === "search" || op === "read") return "接续";
+  if (op === "trees" || op === "outline" || op === "path" || op === "search" || op === "read") return "接续";
   return "工作";
 }
 

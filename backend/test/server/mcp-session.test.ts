@@ -8,8 +8,8 @@ import { asAgent, mcpOf, openTempStore } from "../support/helpers";
 const AT = "2026-10-26T16:00:00+08:00";
 
 describe("M13 T-99（可自动化部分）", () => {
-  test("工具清单完整：16 个工具、描述非空", () => {
-    expect(TOOLS).toHaveLength(16);
+  test("工具清单完整：17 个工具、描述非空", () => {
+    expect(TOOLS).toHaveLength(17);
     for (const tool of TOOLS) {
       expect(tool.name.length).toBeGreaterThan(0);
       expect(tool.description.length).toBeGreaterThan(0);

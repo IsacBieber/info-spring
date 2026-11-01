@@ -139,7 +139,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
             purpose: "这是新树的目的",
             key_points: [{ text: "苹果可以吃", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
             detail: "详细内容。",
-            root_state: { goal: "目标", progress: "进展", basis: [] },
+            root_state: { goal: "目标", progress: "下一步：进展", basis: [] },
           },
         ],
       };
@@ -210,7 +210,7 @@ describe("M4 冒烟与 T-32/T-33/T-35", () => {
         purpose: "这是新树的目的",
         key_points: [{ text: "苹果可以吃", cite: { source: "$s1", quote: "苹果香蕉都好吃" } }],
         detail,
-        root_state: { goal: "目标", progress: "进展", basis: [] },
+        root_state: { goal: "目标", progress: "下一步：进展", basis: [] },
         ...(dupNotes.length > 0 ? { dup_notes: dupNotes } : {}),
       });
       const send = (op: Record<string, unknown>, answers: Record<string, string> = {}) =>

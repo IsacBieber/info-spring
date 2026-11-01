@@ -2,7 +2,7 @@
 import { TOOL_INPUTS } from "./schemas";
 import type { OpHandler } from "./dispatch";
 import { createFolder, createNote, deleteFolder, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
-import { note, path, prepare, read, search, trees } from "../ops/read";
+import { note, outline, path, prepare, read, search, trees } from "../ops/read";
 import { history, snapshot, sources } from "../ops/web";
 import { acceptGroup, acceptLossless, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
 import { finish, go, next, pause, start, status, submit } from "../ops/review";
@@ -20,6 +20,7 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 
 export const readOps: Readonly<Record<string, OpHandler>> = {
   trees: (ctx) => trees(ctx),
+  outline: (ctx, input) => outline(ctx, parse("outline", input)),
   path: (ctx, input) => path(ctx, parse("path", input)),
   read: (ctx, input) => read(ctx, parse("read", input)),
   search: (ctx, input) => search(ctx, parse("search", input)),

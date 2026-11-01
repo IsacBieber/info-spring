@@ -13,7 +13,8 @@ import { TOOLS } from "../../src/server/tools";
 /** 每个工具描述里必须出现的“什么时候用”判据（写死在这里，改描述的人必须同时想清楚何时调）。 */
 const WHEN_CUE: Record<string, RegExp> = {
   trees: /新会话|之前/,
-  path: /接着做|之前/,
+  outline: /接着做/,
+  path: /只在用户要求通读/,
   read: /之前/,
   search: /用户问|归档前/,
   prepare: /时，先调它/,

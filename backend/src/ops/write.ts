@@ -13,6 +13,17 @@ import type { OpContext } from "./context";
 import { changedRecords, eventsFromPlans } from "./events";
 import { writeKeys } from "./rwkeys";
 import { relatedRecords } from "./search";
+import { writingAdvice } from "../search/advice";
+
+/** 新建记录的写法提醒（含正文分节），挂在回执上：prepare 时还没有正文，这里补上。 */
+function adviceFor(resolved: ResolvedRequest): { advice?: Record<string, string[]> } {
+  const entries = resolved.ops.flatMap((op): Array<[string, string[]]> => {
+    if (op.op !== "create") return [];
+    const advice = writingAdvice({ title: op.title, purpose: op.purpose, key_points: op.keyPoints.map((keyPoint) => keyPoint.text), detail: op.detail });
+    return advice.length === 0 ? [] : [[op.recordId, advice]];
+  });
+  return entries.length === 0 ? {} : { advice: Object.fromEntries(entries) };
+}
 
 export function commit(ctx: OpContext, raw: unknown): CommitResult {
   const { library } = ctx;
@@ -84,6 +95,7 @@ export function commit(ctx: OpContext, raw: unknown): CommitResult {
     changed,
     warnings: result.warnings,
     related: relatedRecords(library.state, resolved, new Set(changed)),
+    ...adviceFor(resolved),
   };
   const reads = checks.readKeys();
   const writes = events.map((event) => writeKeys(library.state, event)); // 必须在套用之前算（要看旧内容）

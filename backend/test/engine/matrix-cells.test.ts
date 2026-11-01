@@ -277,7 +277,7 @@ describe("T-22 “问”“并”的格", () => {
   test("新建记录·自身：没有父节点则问 ⓓ", () => {
     const { store, cleanup } = commitWorld();
     try {
-      expect(questionCodes(store, [], [{ op: "create", parent: null, title: "新树", purpose: "开新树", key_points: [], detail: "", root_state: { goal: "目标", progress: "进展", basis: [] } }])).toEqual(["ASK_TREE_CHANGE"]);
+      expect(questionCodes(store, [], [{ op: "create", parent: null, title: "新树", purpose: "开新树", key_points: [], detail: "", root_state: { goal: "目标", progress: "下一步：进展", basis: [] } }])).toEqual(["ASK_TREE_CHANGE"]);
     } finally {
       cleanup();
     }
@@ -342,7 +342,7 @@ describe("T-22 “问”“并”的格", () => {
     const { store, cleanup } = commitWorld();
     try {
       store.appendEvents([{ type: "root_state_updated", actor: "user", at: AT, payload: { record_id: "Q", goal: "你写的目标", progress: "你写的进展", basis: [] } }]);
-      expect(questionCodes(store, ["Q"], [{ op: "update_root_state", record: "Q", goal: "Agent 的目标", progress: "Agent 的进展", basis: [] }])).toEqual(["ASK_USER_EDITED"]);
+      expect(questionCodes(store, ["Q"], [{ op: "update_root_state", record: "Q", goal: "Agent 的目标", progress: "下一步：Agent 的进展", basis: [] }])).toEqual(["ASK_USER_EDITED"]);
     } finally {
       cleanup();
     }

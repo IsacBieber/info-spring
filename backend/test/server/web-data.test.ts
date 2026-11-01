@@ -38,7 +38,7 @@ describe("网页取数", () => {
       const agent = asAgent(store, "agent:writer", AT);
       const request = {
         token: store.issueToken([]),
-        ops: [{ op: "create", parent: null, title: "新课题", purpose: "开一棵新树。", key_points: [], detail: "", root_state: { goal: "目标", progress: "进展", basis: [] } }],
+        ops: [{ op: "create", parent: null, title: "新课题", purpose: "开一棵新树。", key_points: [], detail: "", root_state: { goal: "目标", progress: "下一步：进展", basis: [] } }],
       };
       const asked = commit(agent, request);
       expect(asked.ok).toBe(false);

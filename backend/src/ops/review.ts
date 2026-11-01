@@ -365,7 +365,7 @@ export function next(ctx: OpContext, runId: string, budget = 20_000): BlockResul
           ids.flatMap((id) => {
             const record = state.records.get(id);
             if (record === undefined) return [];
-            const items = writingAdvice({ title: record.title, purpose: record.purpose, key_points: record.keyPoints.map((keyPoint) => keyPoint.text) });
+            const items = writingAdvice({ title: record.title, purpose: record.purpose, key_points: record.keyPoints.map((keyPoint) => keyPoint.text), detail: record.detail });
             return items.length === 0 ? [] : [[id, items]];
           }),
         );
