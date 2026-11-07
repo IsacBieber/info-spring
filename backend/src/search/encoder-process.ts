@@ -26,7 +26,14 @@ export class EncoderProcess implements Encoder {
       this.readyResolve = resolve;
       this.readyReject = reject;
     });
-    this.child = Bun.spawn([bun, script], { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ...env } });
+    this.child = Bun.spawn([bun, script], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+      // 常驻服务没有控制台；Windows 上编码子进程也应隐藏运行。
+      windowsHide: true,
+      env: { ...process.env, ...env },
+    });
     void this.readLines().catch((error: unknown) => {
       this.fail(error instanceof Error ? error : new Error(String(error)));
       this.close();
