@@ -91,6 +91,10 @@ export class LexicalIndex {
    * terms 去重后传入。
    */
   score(terms: readonly string[]): Map<number, { score: number; matched: Set<string> }> {
+    const averages = new Map<Layer, number>();
+    for (const [layer, total] of this.layerTotals) {
+      averages.set(layer, total.count === 0 ? 1 : total.length / total.count);
+    }
     const result = new Map<number, { score: number; matched: Set<string> }>();
     for (const term of terms) {
       const list = this.postings.get(term);
@@ -99,8 +103,7 @@ export class LexicalIndex {
       for (const [ordinal, tf] of list) {
         const unit = this.units[ordinal];
         if (unit === undefined) continue;
-        const total = this.layerTotals.get(unit.layer);
-        const average = total === undefined || total.count === 0 ? 1 : total.length / total.count;
+        const average = averages.get(unit.layer) ?? 1;
         const length = this.lengths[ordinal] ?? 1;
         const part = (idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * length) / average));
         let entry = result.get(ordinal);

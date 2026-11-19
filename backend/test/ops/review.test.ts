@@ -6,7 +6,8 @@ import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
 import type { ProposalInput } from "../../../shared/schema/requests";
 import type { Library as Store } from "../../src/engine/library";
-import { acceptGroup, acceptLossless, decide, queue, timeline, undo } from "../../src/ops/queue";
+import { acceptGroup, acceptLossless, comments, decide, decisionOf, queue, timeline, undo } from "../../src/ops/queue";
+import { loadQueue } from "../../src/ops/proposals";
 import { checklist, finish, go, goalsOf, next, pause, planBlock, start, status, submit, type BlockResult } from "../../src/ops/review";
 import { commit } from "../../src/ops/write";
 import { SOURCE_TEXT, asStoredEvents } from "../support/scenario";
@@ -738,6 +739,160 @@ describe("T-59 复核目标（F13、F14）", () => {
     try {
       store.appendEvents([{ type: "run_started", actor: REVIEWER, at: AT, payload: { run_id: "run_old", scope: "全库", base_seq: 0 } }]);
       expect(goalsOf(store.state, "run_old")).toEqual(["可信"]);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("T-59b 风险分层自动生效与撤回", () => {
+  test("好读成体系：普通 move 与相关关系自动生效、不污染用户意见、不令本树重回未查；create/supersede/D4/D6 留队列", () => {
+    const { store, cleanup } = setup();
+    try {
+      store.appendEvents([
+        { type: "record_created", actor: AUTHOR, at: AT, payload: { record_id: "R2", title: "另一棵树", purpose: "另一棵树的目的", key_points: [{ kp_id: "k1", text: "另一条" }], detail: "详情", parent_id: null, source_ids: [], root_state: { goal: "目标二", progress: "进展二", basis: [] } } },
+        { type: "decision_marked", actor: AUTHOR, at: AT, payload: { record_id: "C" } },
+      ]);
+      const started = start(asAgent(store, REVIEWER), ["R"], ["好读成体系"]);
+      expect(started.ok).toBe(true);
+      const runId = started.run!.run_id;
+      const first = block(next(asAgent(store, REVIEWER), runId, 100_000));
+      const res = submit(asAgent(store, REVIEWER), {
+        run_id: runId,
+        tokens: [first.token],
+        seen: ["R"],
+        proposals: [
+          { op: { op: "move", target: "B", parent: "A" }, summary: "把乙挪到甲下", reason: "归类", cites: [] },
+          { op: { op: "relate", type: "相关", from: "A1", to: "C", reason: "互补" }, summary: "关联丁与丙", reason: "主题相近", cites: [] },
+          { op: { op: "move", target: "C", parent: "A" }, summary: "挪动用户决定", reason: "归类", cites: [] },
+          { op: { op: "move", target: "R", parent: "R2" }, summary: "把根并入另一棵树", reason: "合并树", cites: [] },
+          { op: { op: "create", parent: "R", title: "新归类节点", purpose: "放一组实验结果", key_points: [{ text: "概括" }], detail: "内容" }, summary: "新建节点", reason: "补节点", cites: [] },
+        ],
+      });
+      expect(res.errors).toEqual([]);
+      expect(res.proposals.length).toBe(5);
+      // 只有 B 移动与 A1-C 相关自动生效；C(你的决定)、R(D6 移动根)、create(含义变动)留队列
+      expect(res.auto_applied).toEqual([res.proposals[0]!, res.proposals[1]!]);
+      expect(getRow(store, "d_p1_records", { record_id: "B" })?.["parent_id"]).toBe("A");
+      expect(getRow(store, "d_p1_records", { record_id: "C" })?.["parent_id"]).toBe("R");
+      expect(getRow(store, "d_p1_records", { record_id: "R" })?.["parent_id"]).toBeNull();
+      expect(comments(asUser(store))).toEqual([]);
+      // seen 在自动生效之后写，当前树保持已查完
+      expect(status(asAgent(store, REVIEWER), runId).goals[0]?.remaining).toEqual([]);
+
+      const views = queue(asUser(store));
+      expect(views.find((view) => view.proposal_id === res.proposals[0])?.autoApplied).toBe(true);
+      expect(views.find((view) => view.proposal_id === res.proposals[2])?.status).toBe("待处理");
+      expect(views.find((view) => view.proposal_id === res.proposals[3])?.status).toBe("待处理");
+      expect(views.find((view) => view.proposal_id === res.proposals[4])?.status).toBe("待处理");
+      expect(timeline(asUser(store))[0]?.auto_applied).toBe(2);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("好找：安全信息无损简介改写与纯正文分节排版自动生效；普通实词替换或新增未见数字留队列", () => {
+    const { store, cleanup } = setup();
+    try {
+      const seeded = commit(ctxOf(store, { entry: "cli", actor: AUTHOR, at: AT }), {
+        token: tokenFor(store, ["B", "C", "A1"]),
+        ops: [
+          { op: "revise", target: "B", aspect: "purpose", value: "乙的详细内容补充甲" },
+          { op: "revise", target: "C", aspect: "detail", value: "第一句说明配置。\n第二句说明验证。" },
+          { op: "revise", target: "A1", aspect: "key:k1", value: "实验成功完成" },
+        ],
+      });
+      expect(seeded.ok).toBe(true);
+
+      const started = start(asAgent(store, REVIEWER), "全库", ["好找"]);
+      expect(started.ok).toBe(true);
+      const runId = started.run!.run_id;
+      const first = block(next(asAgent(store, REVIEWER), runId, 100_000));
+      const res = submit(asAgent(store, REVIEWER), {
+        run_id: runId,
+        tokens: [first.token],
+        seen: first.block.map((record) => record.record_id),
+        proposals: [
+          { op: { op: "revise", target: "B", aspect: "purpose", value: "补充甲" }, summary: "删掉正文已有词", reason: "简介更精简", cites: [] },
+          {
+            op: { op: "revise", target: "C", aspect: "detail", value: "配置：\n第一句说明配置。\n\n验证：\n第二句说明验证。" },
+            summary: "正文加空行与小标题分节",
+            reason: "方便按节读取",
+            cites: [],
+            sentence_map: [{ old: [], new: [1] }, { old: [1], new: [2] }, { old: [], new: [3] }, { old: [2], new: [4] }],
+          },
+          { op: { op: "revise", target: "A1", aspect: "key:k1", value: "实验失败结束" }, summary: "改写结果词", reason: "措辞调整", cites: [] },
+          { op: { op: "revise", target: "A", aspect: "purpose", value: "实验 99 次的记录" }, summary: "数字改成 99", reason: "补数字", cites: [] },
+        ],
+      });
+      expect(res.errors).toEqual([]);
+      expect(res.auto_applied).toEqual([res.proposals[0]!, res.proposals[1]!]);
+      expect(getRow(store, "d_p1_records", { record_id: "B" })?.["purpose"]).toBe("补充甲");
+      expect(getRow(store, "d_p1_records", { record_id: "C" })?.["detail"]).toContain("配置：\n");
+      expect(queue(asUser(store)).find((view) => view.proposal_id === res.proposals[2])?.status).toBe("待处理");
+      expect(queue(asUser(store)).find((view) => view.proposal_id === res.proposals[3])?.status).toBe("待处理");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("可信目标与 review_auto_apply=off 绝不自动生效；自动生效可按 G18 完整撤回（含闭包）", () => {
+    const { store, cleanup } = setup();
+    try {
+      // 1. 可信目标绝不自动生效
+      const credRun = runReview(store);
+      const credMove = propose(store, credRun, [{ op: { op: "move", target: "B", parent: "A" }, summary: "可信里挪动乙", reason: "位置", cites: [{ source: "s1", quote: "今天天气不错" }] }], ["B", "A"]);
+      expect(credMove.errors).toEqual([]);
+      expect(credMove.auto_applied).toEqual([]);
+      expect(getRow(store, "d_p1_records", { record_id: "B" })?.["parent_id"]).toBe("R");
+      expect(pause(asAgent(store, REVIEWER), credRun).ok).toBe(true);
+
+      // 2. review_auto_apply = off 不自动生效（使用 C 避免与 B 重复，且不交 seen 以免本轮直接结束）
+      store.ledger.setSetting("review_auto_apply", "off");
+      const offStarted = start(asAgent(store, REVIEWER), ["R"], ["好读成体系"]);
+      const offRunId = offStarted.run!.run_id;
+      const offBlock = block(next(asAgent(store, REVIEWER), offRunId, 100_000));
+      const offRes = submit(asAgent(store, REVIEWER), {
+        run_id: offRunId,
+        tokens: [offBlock.token],
+        proposals: [{ op: { op: "move", target: "C", parent: "A" }, summary: "关掉自动时挪动丙", reason: "归类", cites: [] }],
+      });
+      expect(offRes.errors).toEqual([]);
+      expect(offRes.auto_applied).toEqual([]);
+      expect(getRow(store, "d_p1_records", { record_id: "C" })?.["parent_id"]).toBe("R");
+      expect(pause(asAgent(store, REVIEWER), offRunId).ok).toBe(true);
+
+      // 3. 开启自动生效后撤回（使用 A1，含后续依赖写入触发 UNDO_BLOCKED 闭包确认）
+      store.ledger.setSetting("review_auto_apply", "on");
+      const onStarted = start(asAgent(store, REVIEWER), ["R"], ["好读成体系"]);
+      const onRunId = onStarted.run!.run_id;
+      const onBlock = block(next(asAgent(store, REVIEWER), onRunId, 100_000));
+      const onRes = submit(asAgent(store, REVIEWER), {
+        run_id: onRunId,
+        tokens: [onBlock.token],
+        seen: ["R"],
+        proposals: [{ op: { op: "move", target: "A1", parent: "B" }, summary: "自动挪动丁到乙下", reason: "归类", cites: [] }],
+      });
+      expect(onRes.errors).toEqual([]);
+      expect(onRes.proposals).toHaveLength(1);
+      expect(onRes.auto_applied).toEqual([onRes.proposals[0]!]);
+      expect(getRow(store, "d_p1_records", { record_id: "A1" })?.["parent_id"]).toBe("B");
+
+      const later = commit(ctxOf(store, { entry: "cli", actor: AUTHOR, at: AT }), {
+        token: tokenFor(store, ["A1"]),
+        ops: [{ op: "revise", target: "A1", aspect: "detail", value: "在自动移动之后修改了丁。" }],
+      });
+      expect(later.ok).toBe(true);
+
+      const dec = decisionOf(loadQueue(store.state), onRes.proposals[0]!);
+      expect(dec?.auto).toBe(true);
+      const blocked = undo(asUser(store), dec!.decision_id);
+      expect(blocked.ok).toBe(false);
+      expect(blocked.errors.map((err) => err.code)).toEqual(["UNDO_BLOCKED"]);
+      const done = undo(asUser(store), dec!.decision_id, blocked.closure_seqs ?? []);
+      expect(done.ok).toBe(true);
+      expect(getRow(store, "d_p1_records", { record_id: "A1" })?.["parent_id"]).toBe("A");
+      expect(getRow(store, "d_p1_records", { record_id: "A1" })?.["detail"]).toBe("丁的详细内容。");
     } finally {
       cleanup();
     }

@@ -55,6 +55,8 @@ export type Proposal = {
   lossless: boolean
   /** 这条记录上只有这一处待处理改动，可以走快速通道整批接受。 */
   losslessBatch: boolean
+  /** 由低风险分层自动生效，可随时撤回。 */
+  autoApplied?: boolean
   proposal_id: string
   run_id: string
   target: string
@@ -74,7 +76,7 @@ export type Proposal = {
   before: string | null
   after: string | null
   choice: { a: string; b: string } | null
-  decided: { decision_id: string; decision: string; comment: string | null } | null
+  decided: { decision_id: string; decision: string; comment: string | null; auto?: boolean } | null
 }
 
 export type ReviewRun = {
@@ -86,6 +88,7 @@ export type ReviewRun = {
   last_activity: string
   proposals: number
   pending: number
+  auto_applied?: number
   /** 这一轮选的目标和各自的进度（好读成体系按树算）。 */
   goals: { goal: ReviewGoal; checked: number; total: number }[]
 }

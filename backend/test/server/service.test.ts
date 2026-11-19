@@ -30,15 +30,12 @@ describe("M9 入口与服务", () => {
     }
   });
 
-  test("T-71 17 个工具，名称齐全", () => {
-    expect(TOOLS).toHaveLength(17);
+  test("T-71 10 个工具，名称齐全", () => {
+    expect(TOOLS).toHaveLength(10);
     expect([...TOOLS.map((tool) => tool.name)].sort()).toEqual(
-      [
-        "commit", "guide", "note", "outline", "path", "prepare", "queue", "read", "review_finish", "review_go",
-        "review_next", "review_pause", "review_start", "review_status", "review_submit", "search", "trees",
-      ].sort(),
+      ["commit", "guide", "note", "outline", "prepare", "queue", "read", "review", "search", "trees"].sort(),
     );
-    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(17);
+    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(10);
   });
 
   test("T-72 场景说明：同一连接第一次给全文，之后给提醒；新连接重新给", async () => {
@@ -85,14 +82,23 @@ describe("M9 入口与服务", () => {
       };
       const committed = await connection.callTool("commit", commitInput);
       expect(committed.ok).toBe(true);
-      const started = await connection.callTool("review_start", {});
+      // outline(full=true) 吸收了 path；read(context=true) 吸收了 review_go
+      const fullTree = await connection.callTool("outline", { root: "r1", full: true });
+      expect(fullTree.ok).toBe(true);
+      expect(Array.isArray((fullTree.result as { entries?: unknown[] } | undefined)?.entries)).toBe(true);
+
+      const started = await connection.callTool("review", { action: "start" });
       expect(started.ok).toBe(true);
       const runId = (started.result as { run?: { run_id?: string } } | undefined)?.run?.run_id ?? "";
-      expect((await connection.callTool("review_next", { run_id: runId, budget: 100_000 })).ok).toBe(true);
+      expect((await connection.callTool("review", { action: "next", run_id: runId, budget: 100_000 })).ok).toBe(true);
+      const goCtx = await connection.callTool("read", { ids: ["r2"], context: true, run_id: runId });
+      expect(goCtx.ok).toBe(true);
+      expect((goCtx.result as { record?: { record_id?: string }; nearby?: unknown[] } | undefined)?.record?.record_id).toBe("r2");
       // B12：复核会话不能直接提交内容改动
       const blocked = await connection.callTool("commit", commitInput);
       expect((blocked.errors as Array<{ code: string }>).map((item) => item.code)).toEqual(["REVIEW_SESSION_CANNOT_COMMIT"]);
-      expect((await connection.callTool("review_status", { run_id: runId })).ok).toBe(true);
+      expect((await connection.callTool("review", { action: "status", run_id: runId })).ok).toBe(true);
+      expect((await connection.callTool("review", { action: "pause", run_id: runId })).ok).toBe(true);
     } finally {
       cleanup();
     }

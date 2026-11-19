@@ -90,6 +90,7 @@ export const EVENT_SCHEMAS = {
     comment: z.string().optional(),
     edited_value: z.string().optional(),
     kept_record: z.string().optional(),
+    auto: z.boolean().optional(),
   }),
   review_undone: z.looseObject({ decision_id: z.string() }),
   note_created: z.looseObject({ note_id: z.string(), folder_id: z.string(), title: z.string() }),

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
+import type { NewEvent } from "../../../shared/schema/events";
+import { next, start, type BlockResult } from "../../src/ops/review";
 import type { Encoder } from "../../src/search/encoder-process";
 import { searchIndexOf } from "../../src/search/engine";
-import { Semantic } from "../../src/search/semantic";
+import { disableSemantic, enableSemantic, Semantic } from "../../src/search/semantic";
 import { baseScenario } from "../support/scenario";
-import { openTempStore } from "../support/helpers";
+import { asAgent, openTempStore } from "../support/helpers";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -128,6 +130,131 @@ test("重复内容只编码一次；关闭时在途的后台编码结束也不�
     expect(semantic.snapshot()).toMatchObject({ state: "off", pending: 0, encoded: 0 });
   } finally {
     semantic.close();
+    cleanup();
+  }
+});
+
+test("source() 的 entriesFor 缓存在记录修改后自动刷新，旧单位不再命中", async () => {
+  const { store, dir, cleanup } = openTempStore();
+  const encoder = new FakeEncoder();
+  const near = new Float32Array([1, 0]);
+  const far = new Float32Array([0, 1]);
+  encoder.respond = async (texts) => texts.map((text) => (text.includes("旧独特信号") || text.includes("搜旧信号") ? near : far));
+  const semantic = new Semantic(store, dir, "test", () => encoder);
+  try {
+    store.write(baseScenario());
+    store.write([{ type: "content_revised", actor: "agent:test", at: "2026-10-29T00:00:00Z", payload: { record_id: "r2", aspect: "detail", value: "旧独特信号" } }]);
+    encoder.started.resolve();
+    await semantic.start();
+    for (let turn = 0; turn < 20 && semantic.snapshot().pending > 0; turn += 1) await Promise.resolve();
+    await semantic.prepareQuery("搜旧信号");
+
+    const index = searchIndexOf(store);
+    const firstSource = semantic.source("搜旧信号");
+    expect(firstSource).not.toBeNull();
+    expect(firstSource?.entriesFor?.(store.state)?.some((entry) => entry.unit.text === "旧独特信号")).toBe(true);
+    expect(index.search(store.state, "完全不同字词", { vectors: firstSource }).hits.map((hit) => hit.id)).toContain("r2");
+
+    store.write([{ type: "content_revised", actor: "agent:test", at: "2026-10-29T00:01:00Z", payload: { record_id: "r2", aspect: "detail", value: "替换成新内容" } }]);
+    for (let turn = 0; turn < 20 && semantic.snapshot().pending > 0; turn += 1) await Promise.resolve();
+
+    const secondSource = semantic.source("搜旧信号");
+    const entries = secondSource?.entriesFor?.(store.state) ?? [];
+    expect(entries.some((entry) => entry.unit.text === "旧独特信号")).toBe(false);
+    expect(index.search(store.state, "完全不同字词", { vectors: secondSource }).hits.map((hit) => hit.id)).not.toContain("r2");
+  } finally {
+    semantic.close();
+    cleanup();
+  }
+});
+
+test("好读成体系复核复用已有记录向量，零新增编码即可发现跨树语义重复", async () => {
+  const { store, dir, cleanup } = openTempStore();
+  const encoder = new FakeEncoder();
+  const sameTopic = new Float32Array([1, 0]);
+  const other = new Float32Array([0, 1]);
+  encoder.respond = async (texts) =>
+    texts.map((text) => (text.includes("接口容错") || text.includes("断路保护") ? sameTopic : other));
+
+  const at = "2026-10-29T00:00:00Z";
+  const events: NewEvent[] = [
+    {
+      type: "record_created",
+      actor: "agent:writer",
+      at,
+      payload: {
+        record_id: "t1",
+        title: "系统稳定性",
+        purpose: "保证线上服务可用",
+        key_points: [{ kp_id: "k1", text: "核心接口要有防护" }],
+        detail: "系统稳定性相关实践。",
+        parent_id: null,
+        source_ids: [],
+        root_state: { goal: "提高可用性", progress: "进行中", basis: [] },
+      },
+    },
+    {
+      type: "record_created",
+      actor: "agent:writer",
+      at,
+      payload: {
+        record_id: "c1",
+        title: "接口容错",
+        purpose: "下游超时时快速降级",
+        key_points: [{ kp_id: "k1", text: "超时返回默认值" }],
+        detail: "避免级联雪崩。",
+        parent_id: "t1",
+        source_ids: [],
+      },
+    },
+    {
+      type: "record_created",
+      actor: "agent:writer",
+      at,
+      payload: {
+        record_id: "t2",
+        title: "运维手册",
+        purpose: "记录常见排查步骤",
+        key_points: [{ kp_id: "k1", text: "定期检查告警" }],
+        detail: "运维手册相关步骤。",
+        parent_id: null,
+        source_ids: [],
+        root_state: { goal: "规范运维", progress: "进行中", basis: [] },
+      },
+    },
+    {
+      type: "record_created",
+      actor: "agent:writer",
+      at,
+      payload: {
+        record_id: "c2",
+        title: "断路保护",
+        purpose: "外部服务故障时自动熔断",
+        key_points: [{ kp_id: "k1", text: "错误率过高时切断流量" }],
+        detail: "等待恢复探测。",
+        parent_id: "t2",
+        source_ids: [],
+      },
+    },
+  ];
+
+  try {
+    store.write(events);
+    const semantic = enableSemantic(store, dir, { model: "test", createEncoder: () => encoder });
+    expect(semantic).not.toBeNull();
+    encoder.started.resolve();
+    await semantic!.start();
+    for (let turn = 0; turn < 30 && semantic!.snapshot().pending > 0; turn += 1) await Promise.resolve();
+    expect(semantic!.snapshot().pending).toBe(0);
+
+    const callsBefore = encoder.calls.length;
+    const started = start(asAgent(store, "agent:reviewer", at), ["t1"], ["好读成体系"]);
+    expect(started.ok).toBe(true);
+    const result = next(asAgent(store, "agent:reviewer", at), started.run!.run_id, 100_000) as BlockResult;
+    expect(encoder.calls.length).toBe(callsBefore);
+    expect(result.similar?.some((item) => item.record_id === "c1" && item.like === "c2")).toBe(true);
+  } finally {
+    disableSemantic(store);
     cleanup();
   }
 });

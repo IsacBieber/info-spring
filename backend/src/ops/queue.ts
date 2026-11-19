@@ -12,7 +12,7 @@ import { errorDetail } from "../rules/registry";
 import { actorName, type OpContext } from "./context";
 import { fidelityOf, involvesUser, plannedFromEvent, recheck } from "./propose";
 import { dependenciesOf, isOpen, loadQueue, statusOf, type InnerEvent, type Proposal, type ProposalStatus, type Queue } from "./proposals";
-import { isLosslessRewrite } from "./lossless";
+import { isPureDetailFormatting, isLosslessRewrite, isSafeLosslessRewrite } from "./lossless";
 import { status as runStatus } from "./review";
 import { writeKeys } from "./rwkeys";
 
@@ -44,6 +44,8 @@ export interface ProposalView {
   readonly lossless: boolean;
   /** 这条记录上只有这一处待处理改动：可以走快速通道整批接受，不会让别的改动变成“需重新检查”。 */
   readonly losslessBatch: boolean;
+  /** 由低风险分层自动生效，可在收件箱或网页随时撤回。 */
+  readonly autoApplied: boolean;
   readonly before: string | null;
   readonly after: string | null;
   /** 矛盾项：两条记录并排（G17）。 */
@@ -92,6 +94,7 @@ function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView 
     check: fidelity === null ? null : { kind: fidelity.kind, findings: fidelity.findings.map((finding) => finding.message), diff: fidelity.groups.map((group) => group.diff) },
     lossless: isLosslessRewrite(ctx.library.state, proposal),
     losslessBatch: false,
+    autoApplied: queue.decisions.get(proposal.id)?.auto === true,
     before: proposal.before,
     after: proposal.after,
     choice: first?.type === "relation_added" && first.payload["type"] === "矛盾" ? { a: String(first.payload["from"] ?? ""), b: String(first.payload["to"] ?? "") } : null,
@@ -136,10 +139,10 @@ export function queue(ctx: OpContext, loaded = loadQueue(ctx.library.state)): Pr
   }));
 }
 
-/** 这处改动当前有效的决定（撤回过的不算）：网页显示“已接受 / 已拒绝”和撤回按钮要用。 */
-export function decisionOf(loaded: Queue, proposalId: string): { decision_id: string; decision: string; comment: string | null } | null {
+/** 这处改动当前有效的决定（撤回过的不算）：网页显示“已接受 / 已拒绝 / 自动生效”和撤回按钮要用。 */
+export function decisionOf(loaded: Queue, proposalId: string): { decision_id: string; decision: string; comment: string | null; auto: boolean } | null {
   const decision = loaded.decisions.get(proposalId);
-  return decision === undefined ? null : { decision_id: decision.id, decision: decision.decision, comment: decision.comment };
+  return decision === undefined ? null : { decision_id: decision.id, decision: decision.decision, comment: decision.comment, auto: decision.auto };
 }
 
 /** 你留过的评审意见（F9：新一轮复核开始时先交给 Agent）。 */
@@ -329,6 +332,54 @@ function acceptViews(ctx: OpContext, views: readonly ProposalView[]): DecideResu
   return { ok: true, errors: [], events: seqs };
 }
 
+function isPositionLowRisk(ctx: OpContext, proposal: Proposal): boolean {
+  if (proposal.events.length !== 1) return false;
+  const first = proposal.events[0];
+  if (first === undefined) return false;
+  if (first.type === "record_moved") return true;
+  if (first.type === "relation_added") return first.payload["type"] === "相关";
+  if (first.type === "relation_withdrawn") {
+    return ctx.library.state.relations.get(String(first.payload["relation_id"] ?? ""))?.type === "相关";
+  }
+  return false;
+}
+
+/**
+ * 风险分层自动生效：对“好找”“好读成体系”里不涉及用户决定/含义变动的低风险整理直接落库，
+ * 并记为 auto=true（不写 comment，不污染用户意见），随时可按 G18 撤回。
+ */
+export function autoApplyProposals(ctx: OpContext, proposalIds: readonly string[]): string[] {
+  const applied: string[] = [];
+  for (const proposalId of proposalIds) {
+    const loaded = loadQueue(ctx.library.state);
+    const proposal = loaded.byId.get(proposalId);
+    if (proposal === undefined || proposal.goal === "可信") continue;
+    if (statusOf(loaded, proposal) !== "待处理") continue;
+    const openOnTarget = loaded.proposals.filter((item) => item.target === proposal.target && isOpen(statusOf(loaded, item))).length;
+    if (openOnTarget !== 1) continue;
+    const first = proposal.events[0];
+    if (first === undefined || first.type === "decision_marked" || first.type === "decision_unmarked") continue;
+    if (ctx.library.state.records.get(proposal.target)?.marked === true) continue;
+    if (involvesUser(ctx.library, first, proposal.submitter, ctx.at)) continue;
+
+    const safe =
+      isPositionLowRisk(ctx, proposal) ||
+      isSafeLosslessRewrite(ctx.library.state, proposal) ||
+      isPureDetailFormatting(proposal, fidelityOf(proposal.before, proposal.after, proposal.sentenceMap));
+    if (!safe) continue;
+
+    const decided: NewEvent = {
+      type: "review_decided",
+      actor: "auto",
+      at: ctx.at,
+      payload: { proposal_id: proposal.id, decision: "接受", auto: true },
+    };
+    const written = appendChecked(ctx, proposal.events, proposal.submitter, proposal.id, decided);
+    if (written.ok) applied.push(proposal.id);
+  }
+  return applied;
+}
+
 const RECORD_EVENTS = new Set([
   "source_captured", "record_created", "content_revised", "record_moved", "record_superseded",
   "relation_added", "relation_withdrawn", "decision_marked", "decision_unmarked", "root_state_updated", "judgment_recorded",
@@ -436,6 +487,7 @@ export interface TimelineRow {
   readonly last_activity: string;
   readonly proposals: number;
   readonly pending: number;
+  readonly auto_applied: number;
   /** 这一轮选的目标和各自的进度。 */
   readonly goals: Array<{ goal: ReviewGoal; checked: number; total: number }>;
 }
@@ -458,6 +510,7 @@ export function timeline(ctx: OpContext, loaded = loadQueue(ctx.library.state), 
       last_activity: lastProposal?.at ?? run.at,
       proposals: runViews.length,
       pending: runViews.filter((view) => isOpen(view.status)).length,
+      auto_applied: runViews.filter((view) => view.autoApplied && view.status === "已接受").length,
       goals: current.goals.map((item) => ({ goal: item.goal, checked: item.checked, total: item.total })),
     });
   }

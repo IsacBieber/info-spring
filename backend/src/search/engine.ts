@@ -27,6 +27,17 @@ export const LAYER_WEIGHT: Readonly<Record<Layer, number>> = {
   note: 1.0,
 };
 
+/** 意思一路的轻度层权重：过线判断仍用原始余弦，过线后再微调，避免原文段落压过标题或要点，也不让低分标题压过高分正文。 */
+export const SEMANTIC_LAYER_WEIGHT: Readonly<Record<Layer, number>> = {
+  title: 1.08,
+  purpose: 1.05,
+  point: 1.05,
+  status: 1.0,
+  detail: 1.0,
+  source: 0.95,
+  note: 1.0,
+};
+
 export const LAYER_LABEL: Readonly<Record<Layer, string>> = {
   title: "标题",
   purpose: "做什么",
@@ -66,10 +77,18 @@ export interface SearchOutcome {
   readonly shape: QueryShape;
 }
 
+/** 预先与当前状态对齐的一条单位向量。 */
+export interface VectorEntry {
+  readonly unit: Unit;
+  readonly vector: Float32Array;
+}
+
 /** 按意思检索要用的：查询向量 + 单位向量（没有就是 undefined）。 */
 export interface VectorSource {
   readonly query: Float32Array;
   vectorOf(unit: Unit): Float32Array | undefined;
+  /** 可选快速路径：已与当前状态对齐的 (unit, vector) 列表，避免每次检索重复哈希查表。 */
+  entriesFor?(state: LibraryState): readonly VectorEntry[] | undefined;
   /** 意思相近的下限（不同模型不同）。 */
   readonly floor: number;
 }
@@ -179,7 +198,7 @@ export class SearchIndex {
 
     const exact = this.exactMatches(state, query);
     const lexical = this.lexicalRank(queryTerms);
-    const semantic = options.vectors ? this.semanticRank(options.vectors) : new Map<string, Scored>();
+    const semantic = options.vectors ? this.semanticRank(state, options.vectors) : new Map<string, Scored>();
 
     const weights = SHAPE_WEIGHTS[shape];
     const fused = new Map<string, number>();
@@ -267,24 +286,49 @@ export class SearchIndex {
     return result;
   }
 
-  /** 意思一路：对全部有向量的单位算余弦（向量已归一化，点积即余弦），按实体取最好。 */
-  private semanticRank(vectors: VectorSource): Map<string, Scored> {
-    const best = new Map<string, Array<{ score: number; unit: Unit }>>();
-    for (const unit of this.lexical.units) {
-      if (unit === undefined) continue;
-      const vector = vectors.vectorOf(unit);
-      if (vector === undefined) continue;
-      const score = dot(vectors.query, vector);
-      if (score < vectors.floor) continue;
+  /** 意思一路：对全部有向量的单位算余弦（向量已归一化，点积即余弦），过线后乘轻度层权重，按实体保留前两名。 */
+  private semanticRank(state: LibraryState, vectors: VectorSource): Map<string, Scored> {
+    interface TopTwo {
+      firstScore: number;
+      firstUnit: Unit;
+      secondScore: number;
+    }
+    const best = new Map<string, TopTwo>();
+    const visit = (unit: Unit, vector: Float32Array): void => {
+      const raw = dot(vectors.query, vector);
+      if (raw < vectors.floor) return;
+      const score = raw * SEMANTIC_LAYER_WEIGHT[unit.layer];
       const key = `${unit.kind}:${unit.id}`;
-      const list = best.get(key);
-      if (list === undefined) best.set(key, [{ score, unit }]);
-      else list.push({ score, unit });
+      const entry = best.get(key);
+      if (entry === undefined) {
+        best.set(key, { firstScore: score, firstUnit: unit, secondScore: Number.NEGATIVE_INFINITY });
+        return;
+      }
+      if (score > entry.firstScore || (score === entry.firstScore && compareKeys(unit.key, entry.firstUnit.key) < 0)) {
+        entry.secondScore = entry.firstScore;
+        entry.firstScore = score;
+        entry.firstUnit = unit;
+      } else if (score > entry.secondScore) {
+        entry.secondScore = score;
+      }
+    };
+    const fast = vectors.entriesFor?.(state);
+    if (fast !== undefined) {
+      for (const entry of fast) visit(entry.unit, entry.vector);
+    } else {
+      for (const unit of this.lexical.units) {
+        if (unit === undefined) continue;
+        const vector = vectors.vectorOf(unit);
+        if (vector !== undefined) visit(unit, vector);
+      }
     }
     const result = new Map<string, Scored>();
-    for (const [key, list] of best) {
-      list.sort((left, right) => right.score - left.score);
-      result.set(key, { score: (list[0]?.score ?? 0) + 0.05 * (list[1]?.score ?? 0), evidence: list.slice(0, 1).map(({ unit }) => ({ layer: unit.layer, text: excerpt(unit.text, []) })) });
+    for (const [key, entry] of best) {
+      const second = entry.secondScore === Number.NEGATIVE_INFINITY ? 0 : entry.secondScore;
+      result.set(key, {
+        score: entry.firstScore + 0.05 * second,
+        evidence: [{ layer: entry.firstUnit.layer, text: excerpt(entry.firstUnit.text, []) }],
+      });
     }
     return result;
   }
@@ -339,8 +383,23 @@ function splitKey(key: string): [EntityKind, string] {
 }
 
 function dot(left: Float32Array, right: Float32Array): number {
-  let sum = 0;
-  for (let index = 0; index < left.length; index += 1) sum += (left[index] ?? 0) * (right[index] ?? 0);
+  const length = left.length < right.length ? left.length : right.length;
+  let sum0 = 0;
+  let sum1 = 0;
+  let sum2 = 0;
+  let sum3 = 0;
+  let index = 0;
+  const limit = length - 3;
+  for (; index < limit; index += 4) {
+    sum0 += left[index]! * right[index]!;
+    sum1 += left[index + 1]! * right[index + 1]!;
+    sum2 += left[index + 2]! * right[index + 2]!;
+    sum3 += left[index + 3]! * right[index + 3]!;
+  }
+  let sum = sum0 + sum1 + sum2 + sum3;
+  for (; index < length; index += 1) {
+    sum += left[index]! * right[index]!;
+  }
   return sum;
 }
 

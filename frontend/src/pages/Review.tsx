@@ -93,7 +93,9 @@ function Timeline({ runs }: { runs: ReviewRun[] }) {
         {r.finished ? "已结束" : "未结束"}，{r.goals.map((g) => `${g.goal} ${g.checked}/${g.total}${g.goal === "好读成体系" ? " 棵" : " 条"}`).join("，")}
         {!r.finished && `，最后活动 ${clock(r.last_activity)}`}
       </span>
-      <span className={cn("text-body tabular-nums", !r.finished && "ml-auto")}>提出 {r.proposals} 处，待处理 {r.pending}</span>
+      <span className={cn("text-body tabular-nums", !r.finished && "ml-auto")}>
+        提出 {r.proposals} 处{r.auto_applied ? `（自动生效 ${r.auto_applied} 处）` : ""}，待处理 {r.pending}
+      </span>
       {!r.finished && (
         <Button size="sm" variant="outline" className="h-7 px-2 text-meta" title="结束这一轮复核；已查的判断保留，下次接着查" onClick={() => void endRun(r)}>
           结束本轮
@@ -255,7 +257,7 @@ function ChangeRow({ p, runLabel }: { p: Proposal; runLabel?: string }) {
           {decided ? (
             <>
               <span className={cn("text-body", decided.decision === "拒绝" ? "text-muted-foreground" : "text-primary")}>
-                {decided.decision === "拒绝" ? "已拒绝" : "已接受"}
+                {decided.decision === "拒绝" ? "已拒绝" : decided.auto ? "自动生效" : "已接受"}
               </span>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void undo()}>撤回</Button>
             </>

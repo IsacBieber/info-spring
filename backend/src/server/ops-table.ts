@@ -4,10 +4,11 @@ import type { OpHandler } from "./dispatch";
 import { createFolder, createNote, deleteFolder, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
 import { note, outline, path, prepare, read, search, trees } from "../ops/read";
 import { history, snapshot, sources } from "../ops/web";
-import { acceptGroup, acceptLossless, comments, decide, queue, timeline, undo, type DecideOptions } from "../ops/queue";
+import { acceptGroup, acceptLossless, comments, decide, decisionOf, queue, timeline, undo, type DecideOptions } from "../ops/queue";
+import { isOpen, loadQueue } from "../ops/proposals";
 import { finish, go, next, pause, start, status, submit } from "../ops/review";
 import { commit } from "../ops/write";
-import { isOpen } from "../ops/proposals";
+import { errorDetail } from "../rules/registry";
 import type { ReviewGoal } from "../../../shared/schema/events";
 
 /** 按 MCP 工具的参数格式解析（结构不对就抛错，dispatch 报 INTERNAL 前先由各操作自己的 zod 报 FORMAT_INVALID）。 */
@@ -20,16 +21,56 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 
 export const readOps: Readonly<Record<string, OpHandler>> = {
   trees: (ctx) => trees(ctx),
-  outline: (ctx, input) => outline(ctx, parse("outline", input)),
+  outline: (ctx, input) => {
+    const parsed = parse<{ root: string; depth?: number; full?: boolean; from?: number; max_chars?: number }>("outline", input);
+    if (parsed.full === true) {
+      return path(ctx, {
+        root: parsed.root,
+        ...(parsed.from === undefined ? {} : { from: parsed.from }),
+        ...(parsed.max_chars === undefined ? {} : { max_chars: parsed.max_chars }),
+      });
+    }
+    return outline(ctx, {
+      root: parsed.root,
+      ...(parsed.depth === undefined ? {} : { depth: parsed.depth }),
+    });
+  },
   path: (ctx, input) => path(ctx, parse("path", input)),
-  read: (ctx, input) => read(ctx, parse("read", input)),
+  read: (ctx, input) => {
+    const parsed = parse<{ ids: readonly string[]; level?: "要点" | "全文"; include_sources?: boolean; context?: boolean; run_id?: string }>("read", input);
+    if (parsed.context === true) {
+      if (parsed.ids.length !== 1) {
+        return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "ids", reason: "传 context=true 时 ids 只写一条记录编号", next: "把 ids 改成只含一条记录编号，再交一次" }] };
+      }
+      return go(ctx, parsed.ids[0]!, parsed.run_id ?? ctx.reviewSession ?? "");
+    }
+    return read(ctx, {
+      ids: parsed.ids,
+      ...(parsed.level === undefined ? {} : { level: parsed.level }),
+      ...(parsed.include_sources === undefined ? {} : { include_sources: parsed.include_sources }),
+    });
+  },
   search: (ctx, input) => search(ctx, parse("search", input)),
   prepare: (ctx, input) => prepare(ctx, parse("prepare", input)),
   note: (ctx, input) => note(ctx, parse("note", input)),
-  /** Agent 看的队列：还没处理的改动和你留下的意见。 */
-  queue: (ctx) => ({ proposals: queue(ctx).filter((view) => isOpen(view.status)), comments: comments(ctx) }),
-  /** 评审页看的：全部改动（含已处理的）和复核时间线。 */
-  review_queue: (ctx) => ({ proposals: queue(ctx), timeline: timeline(ctx) }),
+  /** Agent 看的队列：还没处理的高风险改动、最近自动生效的改动和用户留下的意见。 */
+  queue: (ctx) => {
+    const all = queue(ctx);
+    return {
+      proposals: all.filter((view) => isOpen(view.status)),
+      auto_applied: all.filter((view) => view.autoApplied && view.status === "已接受"),
+      comments: comments(ctx),
+    };
+  },
+  /** 评审页与 inbox 看的：全部改动（含决定与已处理的）和复核时间线。 */
+  review_queue: (ctx) => {
+    const loaded = loadQueue(ctx.library.state);
+    const all = queue(ctx, loaded);
+    return {
+      proposals: all.map((view) => ({ ...view, decided: decisionOf(loaded, view.proposal_id) })),
+      timeline: timeline(ctx, loaded, all),
+    };
+  },
   timeline: (ctx) => ({ rows: timeline(ctx) }),
   /** 网页：全库当前样子、一条记录的历史、一条记录引用的原文。 */
   snapshot: (ctx) => snapshot(ctx),
@@ -39,6 +80,56 @@ export const readOps: Readonly<Record<string, OpHandler>> = {
 
 export const agentOps: Readonly<Record<string, OpHandler>> = {
   commit: (ctx, input) => commit(ctx, input),
+  review: (ctx, input) => {
+    const action = str(input["action"]);
+    const resolvedRunId = str(input["run_id"]) || ctx.reviewSession || ctx.library.ledger.activeRun()?.run_id || "";
+    switch (action) {
+      case "start": {
+        const scope = Array.isArray(input["scope"]) ? (input["scope"] as string[]) : "全库";
+        const goals = Array.isArray(input["goals"]) ? (input["goals"] as ReviewGoal[]) : undefined;
+        const started = start(ctx, scope, goals);
+        const all = queue(ctx);
+        return {
+          ...started,
+          pending: all.filter((view) => isOpen(view.status)),
+          auto_applied: all.filter((view) => view.autoApplied && view.status === "已接受"),
+          comments: comments(ctx),
+        };
+      }
+      case "next": {
+        if (resolvedRunId.length === 0) {
+          return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "缺少 run_id，且当前没有进行中的复核" })] };
+        }
+        return next(ctx, resolvedRunId, Number(input["budget"] ?? 20_000));
+      }
+      case "submit": {
+        const { action: _action, budget, ...rest } = input;
+        const request = resolvedRunId.length > 0 && rest["run_id"] === undefined ? { ...rest, run_id: resolvedRunId } : rest;
+        return submit(ctx, request, Number(budget ?? 20_000));
+      }
+      case "status": {
+        if (resolvedRunId.length === 0) {
+          return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "缺少 run_id，且当前没有进行中的复核" })] };
+        }
+        return status(ctx, resolvedRunId);
+      }
+      case "finish": {
+        if (resolvedRunId.length === 0) {
+          return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "缺少 run_id，且当前没有进行中的复核" })] };
+        }
+        return finish(ctx, resolvedRunId);
+      }
+      case "pause": {
+        const runId = ctx.reviewSession ?? resolvedRunId;
+        if (runId.length === 0) {
+          return { ok: false, errors: [{ code: "FORMAT_INVALID", at: "review", reason: "当前没有进行中的复核", next: '先调 review（action="start"）' }] };
+        }
+        return pause(ctx, runId);
+      }
+      default:
+        return { ok: false, errors: [errorDetail("FORMAT_INVALID", "action", { detail: "action 必须是 start/next/submit/status/finish/pause 之一" })] };
+    }
+  },
   review_start: (ctx, input) => {
     const scope = Array.isArray(input["scope"]) ? (input["scope"] as string[]) : "全库";
     const goals = Array.isArray(input["goals"]) ? (input["goals"] as ReviewGoal[]) : undefined;

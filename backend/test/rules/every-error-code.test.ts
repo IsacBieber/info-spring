@@ -165,7 +165,7 @@ const CASES: Readonly<Record<string, Case>> = {
   REVIEW_SESSION_CANNOT_COMMIT: {
     setup: ({ store }) => {
       const connection = new McpConnection((call) => dispatch(store, { ...call, actor: REVIEWER, entry: "mcp", at: AT, reviewSession: call.session ?? null }));
-      return { connection, started: connection.callTool("review_start", {}) };
+      return { connection, started: connection.callTool("review", { action: "start" }) };
     },
     trigger: async ({ store }, prepared) => {
       await prepared["started"];

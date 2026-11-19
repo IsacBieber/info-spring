@@ -42,6 +42,7 @@ export interface Decision {
   readonly decision: "接受" | "拒绝" | "修改后接受" | "二选一";
   readonly seq: number;
   readonly comment: string | null;
+  readonly auto: boolean;
   readonly undone: boolean;
 }
 
@@ -154,6 +155,7 @@ export function loadQueue(state: LibraryState): Queue {
     decision: event.payload.decision,
     seq: event.seq,
     comment: event.payload.comment ?? null,
+    auto: event.payload.auto === true,
     undone: state.review.undone.has(event.id),
   }));
   const decisions = new Map<string, Decision>();

@@ -20,7 +20,8 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Library } from "../engine/library";
-import { searchIndexOf, type VectorSource } from "./engine";
+import type { LibraryState } from "../engine/state";
+import { searchIndexOf, type VectorEntry, type VectorSource } from "./engine";
 import type { Unit } from "./units";
 import { EncoderProcess, type Encoder } from "./encoder-process";
 
@@ -29,6 +30,8 @@ const DEFAULT_MODEL = "Xenova/bge-small-zh-v1.5";
 const QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章：";
 /** 余弦低于这个就当不相关（bge-small-zh：无关句子约 0.3，相关约 0.6 以上）。 */
 const FLOOR = 0.5;
+/** 同库记录之间按向量判重时的下限（doc-to-doc 不带查询前缀，基线余弦比 query-doc 高）。 */
+const SIMILAR_FLOOR = 0.75;
 const BATCH = 16;
 const QUERY_CACHE = 200;
 const QUERY_TIMEOUT_MS = 3000;
@@ -99,6 +102,15 @@ export class Semantic {
   private stopped = false;
   private unsubscribe: (() => void) | null = null;
   private db: Database | null = null;
+  private vectorVersion = 0;
+  private starting: Promise<void> | null = null;
+  private cached: {
+    state: LibraryState;
+    seq: number;
+    version: number;
+    entries: VectorEntry[];
+    recordRep: Map<string, Float32Array>;
+  } | null = null;
 
   constructor(
     private readonly library: Library,
@@ -116,7 +128,12 @@ export class Semantic {
     return hash;
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    if (this.starting === null) this.starting = this.runStart();
+    return this.starting;
+  }
+
+  private async runStart(): Promise<void> {
     if (this.stopped) return;
     try {
       this.db = new Database(join(this.home, "search-vectors.db"));
@@ -124,6 +141,7 @@ export class Semantic {
       for (const row of this.db.query<{ hash: string; vec: Uint8Array }, []>("SELECT hash, vec FROM vectors").all()) {
         this.vectors.set(row.hash, new Float32Array(row.vec.buffer.slice(row.vec.byteOffset, row.vec.byteOffset + row.vec.byteLength)));
       }
+      this.vectorVersion += 1;
       this.encoder = this.createEncoder();
       if (await within(this.encoder.ready, START_TIMEOUT_MS) === null) throw new Error("模型加载超时");
       if (this.stopped) return;
@@ -181,6 +199,7 @@ export class Semantic {
           this.vectors.set(hash, vectors[row]!);
           this.queue.delete(hash);
         });
+        this.vectorVersion += 1;
       }
     } catch (error) {
       if (!this.stopped) console.error("[search] 后台编码出错（已编码的照常用）：" + (error instanceof Error ? error.message : String(error)));
@@ -210,10 +229,58 @@ export class Semantic {
     await within(pending, QUERY_TIMEOUT_MS);
   }
 
+  private aligned(state: LibraryState): { entries: VectorEntry[]; recordRep: Map<string, Float32Array> } | null {
+    if (this.stopped || state !== this.library.state) return null;
+    const index = searchIndexOf(this.library);
+    index.sync(state);
+    if (
+      this.cached !== null &&
+      this.cached.state === state &&
+      this.cached.seq === state.seq &&
+      this.cached.version === this.vectorVersion
+    ) {
+      return this.cached;
+    }
+    const entries: VectorEntry[] = [];
+    const recordRep = new Map<string, Float32Array>();
+    for (const unit of index.lexical.units) {
+      if (unit === undefined) continue;
+      const vector = this.vectors.get(this.hashOf(unit));
+      if (vector === undefined) continue;
+      entries.push({ unit, vector });
+      if (unit.kind === "record") {
+        // purpose 的 embedText 同时含标题与用途，最能代表整条记录；缺省时回退到 title
+        if (unit.layer === "purpose" || (unit.layer === "title" && !recordRep.has(unit.id))) {
+          recordRep.set(unit.id, vector);
+        }
+      }
+    }
+    this.cached = { state, seq: state.seq, version: this.vectorVersion, entries, recordRep };
+    return this.cached;
+  }
+
   source(query: string): VectorSource | null {
     const vector = this.queries.get(query);
     if (this.stopped || vector === undefined || this.vectors.size === 0) return null;
-    return { query: vector, floor: FLOOR, vectorOf: (unit) => this.vectors.get(this.hashOf(unit)) };
+    return {
+      query: vector,
+      floor: FLOOR,
+      vectorOf: (unit) => this.vectors.get(this.hashOf(unit)),
+      entriesFor: (state) => this.aligned(state)?.entries,
+    };
+  }
+
+  /** 用库里已有记录的向量直接当查询向量（零推理，用于复核判重等后台比对）。 */
+  recordSource(recordId: string, floor = SIMILAR_FLOOR): VectorSource | null {
+    if (this.stopped || this.vectors.size === 0) return null;
+    const vector = this.aligned(this.library.state)?.recordRep.get(recordId);
+    if (vector === undefined) return null;
+    return {
+      query: vector,
+      floor,
+      vectorOf: (unit) => this.vectors.get(this.hashOf(unit)),
+      entriesFor: (state) => this.aligned(state)?.entries,
+    };
   }
 
   snapshot(): SemanticStatus {
@@ -227,6 +294,7 @@ export class Semantic {
   close(): void {
     this.stopped = true;
     this.status = "off";
+    this.cached = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.queue.clear();
@@ -242,11 +310,19 @@ const REGISTRY = Symbol.for("info-spring.semantic");
 const registry: WeakMap<object, Semantic> = ((globalThis as Record<symbol, unknown>)[REGISTRY] ??= new WeakMap<object, Semantic>()) as WeakMap<object, Semantic>;
 
 /** 常驻服务启动时调：后台起编码子进程、补算向量。不等它完成。 */
-export function enableSemantic(library: Library, home: string): void {
-  if (process.env["SPRING_SEMANTIC"] === "off" || registry.has(library)) return;
-  const semantic = new Semantic(library, home, process.env["SPRING_EMBED_MODEL"] ?? DEFAULT_MODEL);
+export function enableSemantic(
+  library: Library,
+  home: string,
+  options?: { readonly model?: string; readonly createEncoder?: () => Encoder },
+): Semantic | null {
+  if (options?.createEncoder === undefined && process.env["SPRING_SEMANTIC"] === "off") return null;
+  const existing = registry.get(library);
+  if (existing !== undefined) return existing;
+  const model = options?.model ?? process.env["SPRING_EMBED_MODEL"] ?? DEFAULT_MODEL;
+  const semantic = new Semantic(library, home, model, options?.createEncoder);
   registry.set(library, semantic);
   void semantic.start();
+  return semantic;
 }
 
 export function disableSemantic(library: Library): void {
@@ -262,6 +338,11 @@ export async function prepareQuery(library: Library, query: string): Promise<voi
 /** 检索时取：查询向量 + 单位向量；没有就 null（只用字面检索）。 */
 export function queryVectors(library: Library, query: string): VectorSource | null {
   return registry.get(library)?.source(query) ?? null;
+}
+
+/** 取库里某条记录的已有向量作查询向量；没有就 null（只用字面检索）。 */
+export function recordVectors(library: Library, recordId: string, floor?: number): VectorSource | null {
+  return registry.get(library)?.recordSource(recordId, floor) ?? null;
 }
 
 export function semanticStatus(library: Library): SemanticStatus {

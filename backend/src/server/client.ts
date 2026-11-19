@@ -69,3 +69,25 @@ export async function callService(home: string, entry: Entry, call: RemoteCall):
   });
   return (await response.json()) as DispatchResult;
 }
+
+/** 仅给本机 CLI（如 `spring inbox`）读网页只读接口。 */
+export async function callWebRead<T>(home: string, path: string): Promise<{ ok: boolean; result?: T; errors?: DispatchResult["errors"] }> {
+  const info = await ensureService(home);
+  const response = await fetch(`http://127.0.0.1:${info.port}${path}`);
+  return (await response.json()) as { ok: boolean; result?: T; errors?: DispatchResult["errors"] };
+}
+
+/** 仅给本机交互式终端（如 `spring inbox`）提交 user 审批/撤回；普通 CLI 命令仍走 /rpc（不放行 userOps）。 */
+export async function callWebOp(
+  home: string,
+  op: string,
+  input: Record<string, unknown>,
+): Promise<DispatchResult & { result?: unknown }> {
+  const info = await ensureService(home);
+  const response = await fetch(`http://127.0.0.1:${info.port}/api/op`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-spring-token": info.token },
+    body: JSON.stringify({ op, input }),
+  });
+  return (await response.json()) as DispatchResult & { result?: unknown };
+}

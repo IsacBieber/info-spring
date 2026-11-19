@@ -80,7 +80,7 @@ export const ERRORS = {
   REVIEW_SESSION_CANNOT_COMMIT: {
     kind: "拒绝",
     reason: "复核期间不能直接写",
-    next: "改为在 `review_submit` 里提出改动",
+    next: "改为在 `review`（action=\"submit\"）里提出改动",
   },
   NOT_ONE_SENTENCE: {
     kind: "拒绝",
@@ -196,7 +196,7 @@ export const ERRORS = {
   REVIEW_INCOMPLETE: {
     kind: "拒绝",
     reason: "还有没查的记录（附列表）",
-    next: "继续 `review_next`；要中途停就直接停，不用调 finish",
+    next: "继续 `review`（action=\"next\"）；要中途停就调 `review`（action=\"pause\"）",
   },
   REVIEW_OP_NOT_IN_GOAL: {
     kind: "拒绝",

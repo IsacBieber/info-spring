@@ -48,8 +48,9 @@ const OP_SHAPES = [
   'update_root_state：{op, record, goal, progress, basis:[…]}',
 ].join("；");
 
-/** 参数错在 ops/sources 里面时，把嵌套形状也带上。 */
+/** 参数错在 ops/sources 或 review 里面时，把嵌套形状也带上。 */
 function nestedHint(op: string, path: string): string {
+  if (op === "review") return 'review 按 action 传：start({goals?,scope?})、next({run_id?,budget?})、submit({run_id?,tokens,judgments?,proposals?,goal?,seen?,next?})、status({run_id?})、finish({run_id?})、pause({run_id?})。';
   if (op !== "commit") return "";
   if (path.startsWith("ops")) return `ops 每一项按这几种形状写：${OP_SHAPES}。`;
   if (path.startsWith("sources")) return 'sources 每项：{as, kind:"会话"|"文件"|"网址"|"手动", locator, text, previous?}。';
@@ -66,7 +67,7 @@ function allowedFields(op: string): string[] {
 
 /** 参数写错时，告诉它先看哪个场景的说明。 */
 function sceneHint(op: string): string {
-  if (op === "queue" || op.startsWith("review_")) return "复核";
+  if (op === "queue" || op === "review" || op.startsWith("review_")) return "复核";
   if (op === "trees" || op === "outline" || op === "path" || op === "search" || op === "read") return "接续";
   return "工作";
 }

@@ -14,8 +14,10 @@ import type { RunRow } from "../persist/ledger";
 import { errorDetail } from "../rules/registry";
 import { issueToken, type OpContext } from "./context";
 import { submitProposals } from "./propose";
+import { autoApplyProposals } from "./queue";
 import { writingAdvice } from "../search/advice";
 import { searchIndexOf } from "../search/engine";
+import { recordVectors } from "../search/semantic";
 
 function scopeOf(run: RunRow): readonly string[] | "全库" {
   return run.scope === "全库" ? "全库" : (JSON.parse(run.scope) as string[]);
@@ -398,11 +400,16 @@ function nextTree(ctx: OpContext, runId: string, rootId: string, totalRemaining:
   const inTree = new Set(outline.map((node) => node.record_id));
   const similar: SimilarRecord[] = [];
   const index = searchIndexOf(ctx.library);
+  const searchLimit = Math.min(inTree.size + 6, 30);
   for (const node of outline) {
     if (similar.length >= SIMILAR_MAX) break;
-    // 只用字面检索（复核在后台跑，不等按意思检索的查询向量）；取别的树里排前两名的
-    const hits = index.search(state, `${node.title} ${node.purpose}`, { limit: 6 }).hits.filter((hit) => hit.kind === "record" && hit.mode === "bigram" && !inTree.has(hit.id));
+    // 只用字面检索与库里已有的向量（复核在后台跑，不等按意思检索的查询向量）；取别的树里排前两名的
+    const vectors = recordVectors(ctx.library, node.record_id);
+    const hits = index
+      .search(state, `${node.title} ${node.purpose}`, { limit: searchLimit, vectors })
+      .hits.filter((hit) => hit.kind === "record" && (hit.mode === "bigram" || hit.mode === "semantic") && !inTree.has(hit.id));
     for (const hit of hits.slice(0, 2)) {
+      if (similar.length >= SIMILAR_MAX) break;
       const like = state.records.get(hit.id);
       if (like === undefined) continue;
       similar.push({ record_id: node.record_id, like: hit.id, like_title: like.title, like_path: ancestorsOf(state, hit.id).reverse().map((id) => state.records.get(id)?.title ?? id) });
@@ -479,13 +486,14 @@ export interface SubmitResult {
   readonly warnings: readonly ErrorDetail[];
   readonly accepted: string[];
   readonly proposals: string[];
+  readonly auto_applied: string[];
   readonly next?: ReturnType<typeof next>;
 }
 
 /** review submit：交回这一块的判断和改动；可同时取下一块。 */
 export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitResult {
   const { library } = ctx;
-  const failure = (errors: readonly ErrorDetail[]): SubmitResult => ({ ok: false, errors, warnings: [], accepted: [], proposals: [] });
+  const failure = (errors: readonly ErrorDetail[]): SubmitResult => ({ ok: false, errors, warnings: [], accepted: [], proposals: [], auto_applied: [] });
   const parsed = ReviewSubmitSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -520,8 +528,9 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
   if (errors.length > 0) return failure(errors);
   const proposals = submitProposals({ library, runId: input.run_id, tokenReads: reads, actor: ctx.actor, at: ctx.at, proposals: input.proposals, goal });
   if (proposals.errors.length > 0) return failure(proposals.errors);
-  library.write(
-    [
+  let autoApplied: string[] = [];
+  library.atomically(() => {
+    const primary = [
       ...input.judgments.map((judgment) => ({
         type: "judgment_recorded" as const,
         actor: ctx.actor,
@@ -536,21 +545,36 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
           note: judgment.note ?? "",
         },
       })),
-      ...(input.seen.length === 0 ? [] : [{ type: "review_seen" as const, actor: ctx.actor, at: ctx.at, payload: { run_id: input.run_id, goal, ids: [...new Set(input.seen)] } }]),
       ...proposals.events,
-    ],
-    {
-      // 判断读的是那条记录的当前版本、改的是它的可信状态：撤回时它要跟着那条记录走（G18）
-      extra: (stored) => {
-        for (const event of stored) {
-          if (event.type !== "judgment_recorded") continue;
-          const id = String(event.payload["record_id"] ?? "");
-          library.ledger.saveRwset(event.seq, [id], [id]);
-        }
-      },
-    },
-  );
-  const result: SubmitResult = { ok: true, errors: [], warnings: proposals.warnings, accepted: input.judgments.map((judgment) => judgment.record_id), proposals: proposals.ids };
+    ];
+    if (primary.length > 0) {
+      library.write(primary, {
+        // 判断读的是那条记录的当前版本、改的是它的可信状态：撤回时它要跟着那条记录走（G18）
+        extra: (stored) => {
+          for (const event of stored) {
+            if (event.type !== "judgment_recorded") continue;
+            const id = String(event.payload["record_id"] ?? "");
+            library.ledger.saveRwset(event.seq, [id], [id]);
+          }
+        },
+      });
+    }
+    if (goal !== "可信" && proposals.ids.length > 0 && library.ledger.getSetting("review_auto_apply") !== "off") {
+      autoApplied = autoApplyProposals(ctx, proposals.ids);
+    }
+    // seen 必须写在自动生效事件之后，避免自动生效推高 lastSeq 让同一单位又变回“未查”
+    if (input.seen.length > 0) {
+      library.write([{ type: "review_seen" as const, actor: ctx.actor, at: ctx.at, payload: { run_id: input.run_id, goal, ids: [...new Set(input.seen)] } }]);
+    }
+  });
+  const result: SubmitResult = {
+    ok: true,
+    errors: [],
+    warnings: proposals.warnings,
+    accepted: input.judgments.map((judgment) => judgment.record_id),
+    proposals: proposals.ids,
+    auto_applied: autoApplied,
+  };
   return input.next ? { ...result, next: next(ctx, input.run_id, budget) } : result;
 }
 

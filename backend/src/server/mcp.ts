@@ -13,12 +13,12 @@ import { toolInputSchema } from "./schemas";
 import { SCENE_TEXT, SERVER_INSTRUCTIONS, TOOLS, type Scene } from "./tools";
 
 /** 说明版本：说明文字改了，同一连接里也重新给一次。 */
-export const GUIDE_VERSION = "v3";
+export const GUIDE_VERSION = "v4";
 
 /** Agent 接入第 3 节：哪个工具第一次被调用时附上哪个场景的说明。除 guide 外每个工具都有归属。 */
 export function sceneOfTool(tool: string): Scene | null {
   if (tool === "guide") return null;
-  if (tool === "review_start" || tool === "queue" || tool.startsWith("review_")) return "复核";
+  if (tool === "review" || tool === "queue" || tool.startsWith("review_")) return "复核";
   if (tool === "trees" || tool === "outline" || tool === "path" || tool === "search") return "接续";
   return "工作";
 }
@@ -111,11 +111,16 @@ export class McpConnection {
       const failed = result.result === undefined ? { ok: false as const, errors: result.errors } : { ok: false as const, result: result.result, errors: result.errors };
       return this.withStopHint(name, failed);
     }
-    if (name === "review_start") {
+    if (name === "review_start" || (name === "review" && input["action"] === "start")) {
       const runId = (result.result as { run?: { run_id?: unknown } } | undefined)?.run?.run_id;
       if (typeof runId === "string") this.reviewing = runId;
     }
-    if ((name === "review_finish" || name === "review_pause") && (result.result as { ok?: unknown } | undefined)?.ok === true) this.reviewing = null;
+    if (
+      (name === "review_finish" || name === "review_pause" || (name === "review" && (input["action"] === "finish" || input["action"] === "pause"))) &&
+      (result.result as { ok?: unknown } | undefined)?.ok === true
+    ) {
+      this.reviewing = null;
+    }
     const scene = name === "commit" && hasTreeQuestion(result.result) ? "开始" : sceneOfTool(name);
     return scene === null ? { ok: true, result: result.result } : { ok: true, result: result.result, guide: this.guideFor(scene) };
   }

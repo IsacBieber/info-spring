@@ -186,6 +186,8 @@ export interface ReviewDecidedPayload {
   readonly comment?: string;
   readonly edited_value?: string;
   readonly kept_record?: string;
+  /** 低风险复核改动自动生效（可随时按 G18 撤回）。 */
+  readonly auto?: boolean;
 }
 
 export interface ReviewUndonePayload {

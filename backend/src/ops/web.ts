@@ -148,10 +148,11 @@ export function history(ctx: OpContext, input: { id: string }): { entries: Histo
   const { library } = ctx;
   const id = input.id;
   const title = (other: unknown): string => library.state.records.get(String(other ?? ""))?.title ?? String(other ?? "");
+  const decisions = loadQueue(library.state).decisions;
   const entries: HistoryEntry[] = [];
   for (const event of library.ledger.eventsMentioning(id)) {
     const payload = event.payload;
-    const via = event.via === null ? null : "评审时接受的改动";
+    const via = event.via === null ? null : decisions.get(event.via)?.auto === true ? "复核低风险自动生效" : "评审时接受的改动";
     let what: string | null = null;
     let note: string | null = via;
     switch (event.type) {

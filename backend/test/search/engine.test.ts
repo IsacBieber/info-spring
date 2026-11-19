@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { NewEvent } from "../../../shared/schema/events";
 import { search } from "../../src/ops/read";
-import { searchIndexOf, SearchIndex, queryShape } from "../../src/search/engine";
+import { searchIndexOf, SearchIndex, SEMANTIC_LAYER_WEIGHT, queryShape, type VectorEntry, type VectorSource } from "../../src/search/engine";
 import { tokenize } from "../../src/search/tokenize";
 import { chunkText } from "../../src/search/units";
 import { asAgent, openTempStore } from "../support/helpers";
@@ -223,6 +223,62 @@ describe("按意思检索（用假向量代替模型）", () => {
       });
       expect(outcome.hits[0]?.id).toBe("r2");
       expect(outcome.hits[0]?.mode).toBe("semantic");
+    });
+  });
+
+  test("SEMANTIC_LAYER_WEIGHT：过线用原始余弦，过线后按层微调且不让低分标题压过高分正文", () => {
+    withLibrary((_ctx, store) => {
+      const index = searchIndexOf(store);
+      index.sync(store.state);
+      const query = new Float32Array([1, 0]);
+      const far = new Float32Array([0, 1]);
+      const vec = (cos: number): Float32Array => new Float32Array([cos, Math.sqrt(Math.max(0, 1 - cos * cos))]);
+
+      expect(SEMANTIC_LAYER_WEIGHT.title).toBeGreaterThan(SEMANTIC_LAYER_WEIGHT.source);
+      // 原始余弦接近时 title(0.70 * 1.08 = 0.756) 胜过 source(0.71 * 0.95 = 0.6745)
+      // 强匹配 detail(0.85 * 1.0 = 0.85) 仍胜过弱 title(0.65 * 1.08 = 0.702)
+      // 低于 floor 的 title(0.49) 即使乘权重仍会被原始余弦门槛拦截
+      const vectorOf = (unit: { kind: string; id: string; layer: string }): Float32Array => {
+        if (unit.id === "r3" && unit.layer === "detail") return vec(0.85);
+        if (unit.id === "r4" && unit.layer === "title") return vec(0.65);
+        if (unit.id === "r1" && unit.layer === "title") return vec(0.70);
+        if (unit.kind === "source" && unit.id === "s1" && unit.layer === "source") return vec(0.71);
+        if (unit.id === "r5" && unit.layer === "title") return vec(0.49);
+        return far;
+      };
+      const outcome = index.search(store.state, "完全无关的询问语句", {
+        vectors: { query, floor: 0.5, vectorOf },
+      });
+      const ids = outcome.hits.map((hit) => hit.id);
+      expect(ids).toEqual(["r3", "r1", "r4", "s1"]);
+      expect(ids).not.toContain("r5");
+    });
+  });
+
+  test("entriesFor 快速路径与 vectorOf 回退结果完全一致", () => {
+    withLibrary((_ctx, store) => {
+      const index = searchIndexOf(store);
+      index.sync(store.state);
+      const query = new Float32Array([1, 0]);
+      const far = new Float32Array([0, 1]);
+      const near = new Float32Array([0.8, 0.6]);
+      const vectorOf = (unit: { id: string; layer: string }): Float32Array | undefined =>
+        unit.id === "r2" && unit.layer === "purpose" ? near : unit.id === "r4" ? far : undefined;
+
+      const entries: VectorEntry[] = [];
+      for (const unit of index.lexical.units) {
+        if (unit === undefined) continue;
+        const vector = vectorOf(unit);
+        if (vector !== undefined) entries.push({ unit, vector });
+      }
+
+      const baseline: VectorSource = { query, floor: 0.5, vectorOf };
+      const fast: VectorSource = { query, floor: 0.5, vectorOf, entriesFor: () => entries };
+      const fallback: VectorSource = { query, floor: 0.5, vectorOf, entriesFor: () => undefined };
+
+      const expected = index.search(store.state, "条目多久会作废", { vectors: baseline });
+      expect(index.search(store.state, "条目多久会作废", { vectors: fast })).toEqual(expected);
+      expect(index.search(store.state, "条目多久会作废", { vectors: fallback })).toEqual(expected);
     });
   });
 });

@@ -5,6 +5,7 @@
  *   spring serve                 常驻服务（一般不用手动起：第一个入口会把它拉起来）
  *   spring mcp                   stdio MCP（在 Agent 的 MCP 配置里登记这一条，并设 SPRING_MODEL）
  *   spring web                   确保服务在运行，打印网页链接
+ *   spring inbox [--list] [--auto] [--json]  终端交互审批高风险改动 / 撤回低风险自动生效
  *   spring guide <场景>          打印场景说明
  *   spring setup                 建库
  *   spring check | snapshot      自检 / 立刻存一个快照
@@ -20,6 +21,7 @@ import { join } from "node:path";
 import { Library } from "../engine/library";
 import { callService, ensureService } from "./client";
 import { readSavedHome } from "./config";
+import { createServiceInboxApi, createTerminalIO, runInbox } from "./inbox";
 import { McpConnection, startMcpServer } from "./mcp";
 import { disableSemantic, enableSemantic } from "../search/semantic";
 import { startService } from "./service";
@@ -76,6 +78,18 @@ export async function main(rawArgv: readonly string[]): Promise<number> {
       const info = await ensureService(home);
       const url = `http://127.0.0.1:${info.port}/`;
       return say(true, `网页已就绪：${url}`, { ok: true, url }, json);
+    }
+    case "inbox": {
+      const terminal = createTerminalIO();
+      try {
+        return await runInbox(createServiceInboxApi(home), terminal.io, {
+          listOnly: argv.includes("--list"),
+          autoMode: argv.includes("--auto"),
+          json,
+        });
+      } finally {
+        terminal.close();
+      }
     }
     case "guide": {
       const scene = (argv[1] ?? "开始") as Scene;
