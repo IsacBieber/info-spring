@@ -61,12 +61,36 @@ const B5: Rule = {
   },
 };
 
-/** B6：引用的记录、原文、父节点、关系都存在。 */
+function nextKpId(used: ReadonlySet<string>): string {
+  let next = 1;
+  while (used.has(`k${next}`)) next += 1;
+  return `k${next}`;
+}
+
+/** B6：引用的记录、原文、父节点、关系、待修订的关键结论都存在。 */
 const B6: Rule = {
   id: "B6",
   group: "B",
   check(ctx) {
     const findings: Finding[] = [];
+    const kpSets = new Map<string, Set<string>>();
+    const kpIdsOf = (id: string): Set<string> | null => {
+      const cached = kpSets.get(id);
+      if (cached !== undefined) return cached;
+      const created = ctx.created.get(id);
+      if (created !== undefined) {
+        const set = new Set(created.keyPoints.map((kp) => kp.kp_id));
+        kpSets.set(id, set);
+        return set;
+      }
+      const existing = ctx.state.records.get(id);
+      if (existing !== undefined) {
+        const set = new Set(existing.keyPoints.map((kp) => kp.kp_id));
+        kpSets.set(id, set);
+        return set;
+      }
+      return null;
+    };
     const missingRecord = (id: string, at: string): void => {
       if (!ctx.exists(id)) findings.push({ kind: "error", code: "NOT_FOUND", at, extras: { record: id } });
     };
@@ -84,6 +108,26 @@ const B6: Rule = {
           missingRecord(op.recordId, at);
           const cite = (op.value as { cite?: { source_id?: string } } | null)?.cite;
           missingSource(cite?.source_id, `${at}.value.cite`);
+          const kpIds = kpIdsOf(op.recordId);
+          if (kpIds !== null) {
+            if (op.aspect === "key_add") {
+              const requested = (op.value as { kp_id?: unknown } | null)?.kp_id;
+              const kpId = typeof requested === "string" && requested.length > 0 && !kpIds.has(requested) ? requested : nextKpId(kpIds);
+              kpIds.add(kpId);
+            } else if (op.aspect.startsWith("key:") || op.aspect.startsWith("key_remove:")) {
+              const kpId = op.aspect.slice(op.aspect.indexOf(":") + 1);
+              if (!kpIds.has(kpId)) {
+                findings.push({
+                  kind: "error",
+                  code: "NOT_FOUND",
+                  at: `${at}.aspect`,
+                  extras: { record: op.recordId, key_point: kpId, detail: `记录 ${op.recordId} 里没有关键结论 ${kpId}` },
+                });
+              } else if (op.aspect.startsWith("key_remove:")) {
+                kpIds.delete(kpId);
+              }
+            }
+          }
           break;
         }
         case "move":

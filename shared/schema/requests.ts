@@ -82,14 +82,52 @@ const CreateOpSchema = z
   })
   .strict();
 
+/**
+ * 修订位置：
+ * - title / purpose / detail：value 为字符串
+ * - key:<kp_id>：value 为字符串或 { text?, cite? }
+ * - key_add：value 为 { text, kp_id?, cite? }
+ * - key_remove:<kp_id>：value 忽略（传 null）
+ */
+export const REVISE_ASPECT_PATTERN = /^(title|purpose|detail|key_add|key:[^:]+|key_remove:[^:]+)$/u;
+
 const ReviseOpSchema = z
   .object({
     op: z.literal("revise"),
     target: z.string().min(1),
-    aspect: z.string().min(1),
-    value: RevisedValueSchema,
+    aspect: z
+      .string()
+      .regex(
+        REVISE_ASPECT_PATTERN,
+        "修订位置 aspect 只能是 title、purpose、detail、key:<kp_id>、key_add 或 key_remove:<kp_id>",
+      )
+      .describe("修订位置：title | purpose | detail | key:<kp_id> | key_add | key_remove:<kp_id>"),
+    value: RevisedValueSchema.describe(
+      "新值：title/purpose/detail 用字符串；key:<kp_id> 用字符串或 {text?, cite?}；key_add 用 {text, kp_id?, cite?}；key_remove:<kp_id> 用 null",
+    ),
   })
-  .strict();
+  .strict()
+  .superRefine((op, ctx) => {
+    if (op.aspect === "title" || op.aspect === "purpose" || op.aspect === "detail") {
+      if (typeof op.value !== "string") {
+        ctx.addIssue({ code: "custom", path: ["value"], message: `修订 ${op.aspect} 时 value 必须是字符串` });
+      }
+      return;
+    }
+    if (op.aspect === "key_add") {
+      if (op.value === null || typeof op.value !== "object" || typeof op.value.text !== "string" || op.value.text.length === 0) {
+        ctx.addIssue({ code: "custom", path: ["value"], message: "新增关键结论（key_add）时 value 必须是 { text, kp_id?, cite? }，且 text 不能为空" });
+      }
+      return;
+    }
+    if (op.aspect.startsWith("key:")) {
+      const hasPatch =
+        op.value !== null && typeof op.value === "object" && (op.value.text !== undefined || op.value.cite !== undefined);
+      if (typeof op.value !== "string" && !hasPatch) {
+        ctx.addIssue({ code: "custom", path: ["value"], message: "修改关键结论（key:<kp_id>）时 value 必须是字符串或包含 text / cite 的对象" });
+      }
+    }
+  });
 
 const MoveOpSchema = z
   .object({

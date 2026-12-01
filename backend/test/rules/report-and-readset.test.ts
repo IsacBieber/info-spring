@@ -99,6 +99,25 @@ describe("T-30 反向构造（M4 覆盖的错误码）", () => {
     }
   });
 
+  test("NOT_FOUND：revise 指定不存在的关键结论编号（key:<kp_id> / key_remove:<kp_id>）不报 INTERNAL", () => {
+    const { store, cleanup } = setup();
+    try {
+      expectOneError(store, { token: tokenFor(store, ["r2"]), ops: [{ op: "revise", target: "r2", aspect: "key:k99", value: "改一条不存在的结论" }] }, "NOT_FOUND");
+      expectOneError(store, { token: tokenFor(store, ["r2"]), ops: [{ op: "revise", target: "r2", aspect: "key_remove:k99", value: null }] }, "NOT_FOUND");
+      const removeThenEdit = run(store, {
+        token: tokenFor(store, ["r2"]),
+        ops: [
+          { op: "revise", target: "r2", aspect: "key_remove:k1", value: null },
+          { op: "revise", target: "r2", aspect: "key:k1", value: "刚删掉又改" },
+        ],
+      });
+      expect(removeThenEdit.ok).toBe(false);
+      if (!removeThenEdit.ok) expect(removeThenEdit.errors.map((e) => e.code)).toEqual(["NOT_FOUND"]);
+    } finally {
+      cleanup();
+    }
+  });
+
   test("SELF_RELATION：记录连到自己", () => {
     const { store, cleanup } = setup();
     try {

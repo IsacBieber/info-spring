@@ -39,7 +39,7 @@ function refuse(reason: string, next: string | null): DispatchResult {
 /** commit 里每种操作要什么字段（Agent 最常在这里试错；写错时直接给形状，别再让它猜）。 */
 const OP_SHAPES = [
   'create：{op:"create", parent(可为 null), title, purpose, key_points:[{text, cite?:{source, quote}}], detail, root_state?:{goal, progress, basis}}',
-  'revise：{op:"revise", target, aspect, value}',
+  'revise：{op:"revise", target, aspect:"title"|"purpose"|"detail"|"key:<kp_id>"|"key_add"|"key_remove:<kp_id>", value(前3项为字符串；key:<kp_id>为字符串或{text?,cite?}；key_add为{text,kp_id?,cite?}；key_remove为null)}',
   'move：{op:"move", target, parent}',
   'supersede：{op:"supersede", old, new, children:[{child, to:"new"|"stay"}]}',
   'relate：{op:"relate", type:"支持"|"矛盾"|"引用"|"相关", from, to, reason, cite?}',

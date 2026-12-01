@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { sceneOfTool, staleNotice } from "../../src/server/mcp";
+import { toolInputSchema } from "../../src/server/schemas";
 import { SCENE_TEXT, SERVER_INSTRUCTIONS } from "../../src/server/tools";
 import { asAgent, mcpOf, openTempStore } from "../support/helpers";
 import { TOOLS } from "../../src/server/tools";
@@ -121,5 +122,34 @@ describe("M13 工具说明的“何时用、怎么用”", () => {
     expect(notice).not.toBeNull();
     expect(notice ?? "").toContain("重连 MCP");
     expect(notice ?? "").toContain("本进程启动于");
+  });
+
+  test("revise.aspect 在 schema 里写清合法格式，写错时直接报 FORMAT_INVALID 并提示正确形状（不触发 INTERNAL）", async () => {
+    const commitSchema = toolInputSchema("commit") as {
+      properties?: { ops?: { items?: { oneOf?: Array<{ properties?: Record<string, { pattern?: string; description?: string }> }> } } };
+    };
+    const reviseProps = commitSchema.properties?.ops?.items?.oneOf?.find((item) => item.properties?.["aspect"])?.properties;
+    expect(reviseProps?.["aspect"]?.pattern).toContain("key_add");
+    expect(reviseProps?.["aspect"]?.description).toContain("key_add");
+
+    const { store, cleanup } = openTempStore();
+    try {
+      const connection = mcpOf(store);
+      for (const badOp of [
+        { op: "revise", target: "r1", aspect: "add_key_point", value: { text: "新增结论" } },
+        { op: "revise", target: "r1", aspect: "key:", value: "改结论" },
+        { op: "revise", target: "r1", aspect: "key_add", value: "把对象写成字符串" },
+        { op: "revise", target: "r1", aspect: "title", value: { text: "把字符串写成对象" } },
+        { op: "revise", target: "r1", aspect: "key:k1", value: null },
+      ]) {
+        const res = await connection.callTool("commit", { token: "x", ops: [badOp] });
+        expect(res.ok).toBe(false);
+        const first = (res.errors as Array<{ code?: string; next?: string }> | undefined)?.[0];
+        expect(first?.code).toBe("FORMAT_INVALID");
+        expect(first?.next ?? "").toContain("key_add");
+      }
+    } finally {
+      cleanup();
+    }
   });
 });
