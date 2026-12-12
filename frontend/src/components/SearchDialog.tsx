@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
+import { PAGES } from "@/app/pages"
 import { getJson } from "@/lib/api"
 import { useData } from "@/state/data"
 import { useUi } from "@/state/ui"
@@ -98,6 +99,16 @@ export function SearchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     <CommandDialog open={open} onOpenChange={onOpenChange} shouldFilter={false} title="搜索" description="在记录、原文和笔记里搜索" className="sm:max-w-2xl">
       <CommandInput value={query} onValueChange={setQuery} placeholder="搜索记录、原文、笔记……说得模糊也行" />
       <CommandList className="max-h-[60vh]">
+        {!query.trim() && <>
+          <CommandGroup heading="快速前往">
+            {PAGES.map(page => <CommandItem key={page.id} value={"page:" + page.id} onSelect={() => {go(page.id); onOpenChange(false)}}>
+              <page.icon/>{page.label}
+            </CommandItem>)}
+          </CommandGroup>
+          {notes.length > 0 && <CommandGroup heading="最近的笔记">
+            {notes.slice(0, 4).map(note => <CommandItem key={note.id} value={"note:" + note.id} onSelect={() => select("note", note.id)}>{note.title || "无标题笔记"}</CommandItem>)}
+          </CommandGroup>}
+        </>}
         {query.trim().length > 0 && result !== null && (
           <CommandEmpty>{error || "没有找到。库里可能换了个说法，试试别的词。"}</CommandEmpty>
         )}

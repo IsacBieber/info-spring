@@ -51,7 +51,25 @@ type StyleKey = "bold" | "italic" | "underline" | "strike" | "fontSize" | "fontF
 
 export function Toolbar({ editor }: { editor: Ed }) {
   const [, force] = useState(0)
-  useEffect(() => editor.onSelectionChange(() => force((x) => x + 1)), [editor])
+  // 只在块类型或格式变化时刷新整排按钮。普通打字只移动光标。
+  useEffect(() => {
+    const signature = () => {
+      const { selection, storedMarks } = editor.prosemirrorState
+      const parent = selection.$from.parent
+      return JSON.stringify([parent.type.name, parent.attrs, (storedMarks ?? selection.$from.marks()).map(m => m.toJSON())])
+    }
+    let last = signature()
+    const update = () => {
+      const next = signature()
+      if (last !== next) {
+        last = next
+        force(x => x + 1)
+      }
+    }
+    const off = editor.onSelectionChange(update)
+    const changed = editor.onChange(update)
+    return () => { off?.(); changed?.() }
+  }, [editor])
 
   let block: ReturnType<Ed["getTextCursorPosition"]>["block"] | undefined
   try {
@@ -146,7 +164,7 @@ export function Toolbar({ editor }: { editor: Ed }) {
           ))}
           <DropdownMenuSeparator />
           <DropdownMenuCheckboxItem checked={!!headingProps?.isToggleable} disabled={!headingProps} onCheckedChange={toggleCollapsible}>
-            标题可折叠
+            折叠嵌套内容
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -158,7 +176,7 @@ export function Toolbar({ editor }: { editor: Ed }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-28">
           <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">字号</DropdownMenuLabel>
-          <DropdownMenuItem onClick={() => applyStyle("fontSize", null)}>默认（20）</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => applyStyle("fontSize", null)}>默认（18）</DropdownMenuItem>
           {FONT_SIZES.map((size) => (
             <DropdownMenuItem key={size} onClick={() => applyStyle("fontSize", size)} className={cn(styles.fontSize === size && "bg-accent")}>
               <span className="tabular-nums">{parseInt(size)}</span>

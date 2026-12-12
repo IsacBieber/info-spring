@@ -154,8 +154,8 @@ export const agentOps: Readonly<Record<string, OpHandler>> = {
 
 export const userOps: Readonly<Record<string, OpHandler>> = {
   decide: (ctx, input) => decide(ctx, str(input["proposal_id"]), input["decision"] as "接受" | "拒绝" | "修改后接受" | "二选一", (input["options"] as DecideOptions | undefined) ?? {}),
-  accept_group: (ctx, input) => acceptGroup(ctx, str(input["group"])),
-  accept_lossless: (ctx, input) => acceptLossless(ctx, str(input["group"])),
+  accept_group: (ctx, input) => acceptGroup(ctx, str(input["group"]), input["proposal_ids"]),
+  accept_lossless: (ctx, input) => acceptLossless(ctx, str(input["group"]), input["proposal_ids"]),
   undo: (ctx, input) => undo(ctx, str(input["decision_id"]), input["confirm"] as number[] | undefined),
   /** 网页按钮：结束某一轮复核（没查完也允许；进度保留，下次接着查）。 */
   review_end: (ctx, input) => pause(ctx, str(input["run_id"])),

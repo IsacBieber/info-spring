@@ -7,7 +7,7 @@ import { REDUCED_MOTION, useMediaQuery, WIDE } from "@/lib/useMediaQuery"
 import { cn } from "@/lib/utils"
 
 const PANE_WIDTH = 296
-const CLOSE_FALLBACK_MS = 400 // 比 GLIDE 的 300ms 稍长
+const CLOSE_FALLBACK_MS = 280 // 比 GLIDE 的 200ms 稍长
 
 type Phase = "open" | "closing" | "closed"
 

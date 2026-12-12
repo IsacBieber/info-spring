@@ -1,17 +1,36 @@
-import { PenLine } from "lucide-react"
+import { ArrowUpRight, FileText, NotebookPen, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useNotes } from "./useNotes"
+import { useData } from "@/state/data"
 
-// 没有打开笔记时的启动页，文案沿用旧版
 export function Welcome({ onNew }: { onNew: () => void }) {
+  const { open, notes } = useNotes()
+  const { loaded, noteLinks } = useData()
+  if (!loaded) return <p className="mx-auto max-w-xl px-6 py-16 text-list text-muted-foreground">正在打开笔记…</p>
   return (
-    <div className="mx-auto flex max-w-lg flex-col items-center px-6 pt-[22vh] pb-16 text-center">
-      <div className="grid size-12 place-items-center rounded-full border text-muted-foreground">
-        <PenLine className="size-5" />
+    <div className="spring-enter mx-auto max-w-[680px] px-6 pt-[9vh] pb-12 sm:px-10">
+      <NotebookPen className="mb-5 size-9 text-primary" strokeWidth={1.6}/>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[28px] font-semibold tracking-tight">{notes.length ? "继续写作" : "第一篇笔记"}</h1>
+        <Button onClick={onNew}><Plus/>新建笔记</Button>
       </div>
-      <p className="mt-6 text-meta tracking-[0.2em] text-muted-foreground">留下一点想法</p>
-      <h2 className="mt-2 text-display font-semibold leading-snug">写下来，再慢慢连起来。</h2>
-      <p className="mt-3 text-body text-muted-foreground">一段想法，一页记录，或一个还没想完的问题。</p>
-      <Button className="mt-8" onClick={onNew}>新建笔记</Button>
+      {notes.length > 0 && <section className="mt-5">
+        {notes.slice(0,4).map(note => <button key={note.id} onClick={() => open(note.id)}
+          className="group flex w-full items-center gap-3 border-b py-3 text-left hover:text-primary">
+          <FileText className="size-4 shrink-0 text-muted-foreground"/>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{note.title || "无标题笔记"}</span>
+            <span className="block truncate text-meta text-muted-foreground">{noteLinks.info.get(note.id)?.text.slice(0,90) || "空白笔记"}</span>
+          </span>
+          <time className="hidden text-meta text-muted-foreground sm:block">{note.updated}</time>
+          <ArrowUpRight className="size-4 shrink-0 opacity-40 group-hover:opacity-100"/>
+        </button>)}
+      </section>}
+      <div className="mt-8 space-y-3 text-list text-muted-foreground">
+        <p><kbd>#</kbd> 加空格创建章节，打开大纲可跳转和折叠。</p>
+        <p><kbd>[[</kbd> 引用其他笔记或知识库里的结论。</p>
+        <p><kbd>Ctrl + Shift + F</kbd> 进入专注写作，按 <kbd>Esc</kbd> 退出。</p>
+      </div>
     </div>
   )
 }

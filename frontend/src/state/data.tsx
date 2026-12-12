@@ -1,8 +1,10 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { coalesceRefresh } from "../../../shared/refresh"
 import type { ArchiveEntry, Folder, Note, Proposal, RecordItem, Relation, ReviewRun, Trust } from "@/data/types"
 import { isOpenStatus } from "@/data/types"
 import { getJson } from "@/lib/api"
+import { releaseSaved } from "@/lib/noteSessions"
+import { noteIndex } from "@/lib/noteDocument"
 import { derive, type Derived } from "@/lib/derive"
 
 // 数据层：从本机服务取全库的当前样子（/api/snapshot），服务推送有新事件时整份重取。
@@ -16,6 +18,7 @@ type Data = {
   d: Derived
   proposals: Proposal[]
   runs: ReviewRun[]
+  noteLinks: ReturnType<ReturnType<typeof noteIndex>>
   notes: Note[]
   folders: Folder[]
   archive: ArchiveEntry[]
@@ -104,10 +107,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(EMPTY)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const lastSeq = useRef(-1)
   const refresh = useMemo(() => coalesceRefresh(async () => {
     try {
       const snapshot = await getJson<Snapshot>("/api/snapshot")
-      setState(fromSnapshot(snapshot))
+      const next = fromSnapshot(snapshot)
+      releaseSaved(next.notes)
+      setState(next)
+      lastSeq.current = snapshot.seq
       setLoaded(true)
       setError(null)
     } catch (e) {
@@ -117,26 +124,40 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 第一次取数；之后服务每写入一批事件推一条，攒 150 毫秒再重取一次
   useEffect(() => {
-    void refresh()
-    let timer: number | undefined
+    // 先建立推送，再读一次快照，避免启动时连续请求两份全库。推送迟迟未通也能先读数据。
     const events = new EventSource("/api/events")
-    events.onmessage = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => void refresh(), 150)
+    const fallback = window.setTimeout(() => void refresh(), 300)
+    let timer: number | undefined
+    let through = -1
+    events.onmessage = event => {
+      let seq: unknown
+      try { seq = JSON.parse(event.data).seq } catch { /* 未知事件也刷新 */ }
+      // 写入被拦时没有序号，最近归档仍需更新。
+      through = typeof seq === "number" ? Math.max(through, seq) : Infinity
+      if (timer !== undefined) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        if (through > lastSeq.current) void refresh()
+        through = -1
+      }, 150)
     }
     events.onerror = () => setError("和 Info Spring 服务的连接断了，正在重连…")
     events.onopen = () => {
+      window.clearTimeout(fallback)
       setError(null)
       void refresh()
     }
     return () => {
+      window.clearTimeout(fallback)
       window.clearTimeout(timer)
       events.close()
     }
   }, [refresh])
 
   const d = useMemo(() => derive(state.records, state.relations), [state.records, state.relations])
-  const value: Data = { ...state, d, loaded, error, refresh }
+  const index = useMemo(noteIndex, [])
+  const noteLinks = useMemo(() => index(state.notes), [index, state.notes])
+  const value: Data = { ...state, d, noteLinks, loaded, error, refresh }
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>
 }
 
@@ -149,8 +170,10 @@ export function useData() {
 // 评审的派生状态：待处理 = 还能决定的；关键 = 涉及你的决定和含义变动里待处理的
 export function useReviewState() {
   const { proposals } = useData()
-  const visible = proposals.filter((p) => p.status !== "已失效（被取代）")
-  const pending = visible.filter((p) => isOpenStatus(p.status))
-  const keyPending = pending.filter((p) => p.group === "涉及你的决定" || p.group === "含义变动")
-  return { visible, pending, keyPending }
+  return useMemo(() => {
+    const visible = proposals.filter((p) => p.status !== "已失效（被取代）")
+    const pending = visible.filter((p) => isOpenStatus(p.status))
+    const keyPending = pending.filter((p) => p.group === "涉及你的决定" || p.group === "含义变动")
+    return { visible, pending, keyPending }
+  }, [proposals])
 }

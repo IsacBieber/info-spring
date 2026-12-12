@@ -9,6 +9,8 @@ import { citationSpans } from "@/lib/citationSpans"
 import { shortTime, useData } from "@/state/data"
 import { useUi } from "@/state/ui"
 import { ExpandButton } from "@/components/PaneButtons"
+import { reference } from "@/lib/noteDocument"
+import { useNotes } from "@/pages/notes/useNotes"
 import { Markdown } from "@/components/Markdown"
 
 export function Reader() {
@@ -39,8 +41,10 @@ export function Reader() {
 }
 
 function RecordReader({ r }: { r: RecordItem }) {
-  const { d } = useData()
-  const { openRecord, focus, setFocus } = useUi()
+  const { d, noteLinks } = useData()
+  const { notes, open: openNote } = useNotes()
+  const { openRecord, focus, setFocus, go } = useUi()
+  const backlinks = noteLinks.incoming.get(reference({ kind: "record", id: r.id })) ?? []
   const open = (id: string) => {
     if (focus && !d.ancestors(id).some((record) => record.id === focus)) setFocus(null)
     openRecord(id)
@@ -66,7 +70,7 @@ function RecordReader({ r }: { r: RecordItem }) {
   const path = d.byId[root]?.root ? d.readingPath(root) : [id]
   const pos = path.indexOf(id)
   const rel = d.relationsOf(id)
-  const relCount = Object.values(rel).reduce((n, ids) => n + ids.length, 0)
+  const relCount = Object.values(rel).reduce((n, ids) => n + ids.length, backlinks.length)
 
   return (
     <div ref={top}>
@@ -151,6 +155,10 @@ function RecordReader({ r }: { r: RecordItem }) {
                 <p>这条记录还没有和其他记录建立关联。</p>
               </Section>
             )}
+            {backlinks.length > 0 && <Section title="引用这条记录的笔记">
+              {backlinks.map(noteId => <button key={noteId} className="block w-full px-4 py-2 text-left text-list text-primary hover:bg-muted"
+                onClick={() => { openNote(noteId); go("notes") }}>{notes.find(n => n.id === noteId)?.title || "无标题笔记"}</button>)}
+            </Section>}
             <RelList title="支持它的记录" ids={rel.supportedBy} open={open} />
             <RelList title="它支持的记录" ids={rel.supports} open={open} />
             <RelList title="与它矛盾的记录" ids={rel.contradicts} open={open} />

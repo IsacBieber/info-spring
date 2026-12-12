@@ -381,7 +381,9 @@ describe("T-55b 信息无损的简介改写可以整批接受", () => {
       const kept = views.find((view) => view.proposal_id === proposed.proposals[1]);
       expect(lossless?.lossless).toBe(true);
       expect(kept?.lossless).toBe(false);
-      const result = acceptLossless(asUser(store), lossless?.group ?? "");
+      expect(acceptLossless(asUser(store), lossless?.group ?? "", [kept?.proposal_id]).ok).toBe(false);
+      expect(queue(asUser(store)).filter((view) => view.status === "已接受")).toHaveLength(0);
+      const result = acceptLossless(asUser(store), lossless?.group ?? "", [lossless?.proposal_id]);
       expect(result.errors).toEqual([]);
       expect(queue(asUser(store)).find((view) => view.proposal_id === proposed.proposals[0])?.status).toBe("已接受");
       expect(queue(asUser(store)).find((view) => view.proposal_id === proposed.proposals[1])?.status).toBe("待处理");
@@ -408,7 +410,13 @@ describe("T-55 决定（G12–G17）", () => {
       ], ["C", "B", "A1"]);
       expect(moves.errors).toEqual([]);
       expect(queue(asUser(store)).filter((item) => item.group === "位置变动").length).toBe(2);
-      const group = acceptGroup(asUser(store), "位置变动");
+      expect(queue(asUser(store)).find(item => item.proposal_id === moves.proposals[0]))
+        .toMatchObject({ before: "根记录 (R)", after: "记录乙 (B)", check: null });
+      for (const stale of [moves.proposals.slice(0, 1), [...moves.proposals].reverse(), null, "bad"]) {
+        expect(acceptGroup(asUser(store), "位置变动", stale).errors.map((item) => item.code)).toEqual(["GROUP_NOT_CLEAN"]);
+        expect(getRow(store, "d_p1_records", { record_id: "C" })?.["parent_id"]).toBe("R");
+      }
+      const group = acceptGroup(asUser(store), "位置变动", moves.proposals);
       expect(group.errors).toEqual([]);
       expect(getRow(store, "d_p1_records", { record_id: "C" })?.["parent_id"]).toBe("B");
       expect(getRow(store, "d_p1_records", { record_id: "A1" })?.["parent_id"]).toBe("B");

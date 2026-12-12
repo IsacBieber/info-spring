@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useCreateBlockNote } from "@blocknote/react"
 import { BlockNoteView } from "@blocknote/mantine"
 import { zh } from "@blocknote/core/locales"
@@ -13,15 +13,21 @@ import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
 import { toast } from "sonner"
-import { FOOT } from "@/components/PaneButtons"
+import { BookOpen, FileCode2, Link2, ListTree, Maximize2, Minimize2, Network, Star } from "lucide-react"
+import { Toolbar, IconButton, type Ed } from "./Toolbar"
+import { NotePanel, type Panel } from "./NotePanel"
+import { InsertDialog, type InsertMode } from "./InsertDialog"
+import { inspectNote, foldedBlocks, parseReference, type Target } from "@/lib/noteDocument"
+import { readPosition, savePosition } from "@/lib/notebook"
+import { noteSession } from "@/lib/noteSessions"
+import { useUi } from "@/state/ui"
+import { useNotes } from "./useNotes"
+import type { Note } from "@/data/types"
 import { noteSchema } from "@/lib/noteSchema"
-import { op } from "@/lib/api"
-import { createNoteSaver, type NoteSaveStatus } from "@/lib/noteSave"
 import { usePersistentState } from "@/lib/usePersistentState"
 import { cn } from "@/lib/utils"
 import { useData } from "@/state/data"
 import { useSettings } from "@/state/settings"
-import type { Ed } from "@/pages/notes/Toolbar"
 
 // 编辑器配色在 index.css 里直接引用全站令牌，这里只决定浅色还是深色
 
@@ -38,39 +44,24 @@ function fileToDataUrl(file: File): Promise<string> {
   })
 }
 
-// 从编辑器内容里数字数（中文按字、英文按词粗略计）
-function countChars(blocks: unknown[]): number {
-  let n = 0
-  const walk = (x: unknown) => {
-    if (typeof x === "string") return
-    if (Array.isArray(x)) return x.forEach(walk)
-    if (x && typeof x === "object") {
-      const o = x as Record<string, unknown>
-      if (o.type === "text" && typeof o.text === "string") n += o.text.replace(/\s/g, "").length
-      walk(o.content)
-      walk(o.children)
-      walk(o.rows)
-      walk(o.cells)
-    }
-  }
-  walk(blocks)
-  return n
-}
-
-export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; onReady: (e: Ed) => void }) {
-  const { notes } = useData()
+export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
+  const { id } = note
+  const { notes, d } = useData()
+  const { go, notebook } = useUi()
+  const { open } = useNotes()
   const { resolvedTheme } = useSettings()
-  const note = notes.find((n) => n.id === id)!
-  const [title, setTitle] = useState(note.title)
-  const [status, setStatus] = useState<NoteSaveStatus>({ state: "saved" })
+  const [session, setSession] = useState(() => noteSession(note))
+  const status = useSyncExternalStore(session.subscribe, session.snapshot)
+  const [title, setTitle] = useState(session.draft.title)
+  const latest = useRef(title)
   const timer = useRef<number | undefined>(undefined)
-  // 保存带“基于第几版”（规则 I4）：每次保存成功版本加一；同一时间只有一次保存在路上
-  const [saver] = useState(() => createNoteSaver(note.rev,
-    (revision, next) => op("note_save", { note_id: id, base_rev: revision, title: next.title, blocks: next.blocks }),
-    setStatus,
-  ))
-
-  const initial = note.blocks.length ? (note.blocks as PartialBlock[]) : undefined
+  const scroller = useRef<HTMLDivElement>(null)
+  const [dialog, setDialog] = useState<InsertMode | null>(null)
+  const [folded, setFolded] = useState(new Set<string>())
+  const reading = folded.size > 0
+  const { writing, setWriting } = notebook
+  const pinned = notebook.pins.includes(id)
+  const initial = session.draft.blocks.length ? (session.draft.blocks as PartialBlock[]) : undefined
   const editor = useCreateBlockNote({
     schema: noteSchema,
     dictionary: noteDictionary,
@@ -83,60 +74,173 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
       }
       return await fileToDataUrl(file)
     },
-  })
+  }, [session])
   const width = usePaperWidth()
-  const [chars, setChars] = useState(() => countChars(editor.document))
-  // 双击正文里的图片：盖一层看大图（点任意处或按 Esc 关掉）
+  const [info, setInfo] = useState(() => inspectNote(editor.document))
+  const hidden = useMemo(() => foldedBlocks(info, folded), [info, folded])
+  const [mode, setMode] = useState<Panel | null>(() => window.innerWidth >= 1300 && info.headings.length >= 2 ? "outline" : null)
   const [preview, setPreview] = useState<string | null>(null)
+  const dirty = useRef(false)
 
-  useEffect(() => {
-    onReady(editor as unknown as Ed)
-  }, [editor, onReady])
-  useEffect(() => {
-    if (!preview) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPreview(null)
-    }
-    window.addEventListener("keydown", onKey, true)
-    return () => window.removeEventListener("keydown", onKey, true)
-  }, [preview])
-  // 关掉这篇（换笔记、离开页面）时，没保存的立刻存
-  useEffect(
-    () => () => {
-      window.clearTimeout(timer.current)
-      void saver.flush()
-    },
-    [saver],
-  )
-
-  const update = (patch: { title?: string }) => {
-    saver.update({ title: patch.title ?? title, blocks: editor.document })
+  const flush = useCallback((leaving = false) => {
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => void saver.flush(), 600)
+    if (dirty.current) {
+      dirty.current = false
+      const blocks = editor.document
+      session.capture({ title: latest.current, blocks })
+      if (!leaving) setInfo(inspectNote(blocks))
+    }
+    void session.flush()
+  }, [editor, session])
+  const update = () => {
+    session.mark()
+    dirty.current = true
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => flush(), 600)
+  }
+  useLayoutEffect(() => {
+    const area = scroller.current!
+    area.scrollTop = readPosition(id)
+    const hide = () => { if (document.hidden) flush() }
+    document.addEventListener("visibilitychange", hide)
+    return () => {
+      document.removeEventListener("visibilitychange", hide)
+      savePosition(id, area.scrollTop, true)
+      flush(true)
+    }
+  }, [id, flush])
+  useLayoutEffect(() => {
+    // 只改变阅读视图，绝不移动或重写块。折叠时停用编辑，避免跨过看不见的段落删除内容。
+    if (!hidden.size) return
+    const elements = Array.from(scroller.current!.querySelectorAll<HTMLElement>(".bn-block-outer[data-id]"))
+      .filter(el => hidden.has(el.dataset.id!))
+    elements.forEach(el => el.classList.add("note-folded"))
+    return () => elements.forEach(el => el.classList.remove("note-folded"))
+  }, [hidden])
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" && !e.ctrlKey && !e.metaKey) return
+      if (e.isComposing || e.defaultPrevented || preview || dialog || document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]')) return
+      if (e.key === "Escape") {
+        if (mode && !writing) setMode(null)
+        else if (reading) setFolded(new Set())
+        else if (writing) setWriting(false)
+      }
+      if (!e.ctrlKey && !e.metaKey) return
+      if (e.key.toLowerCase() === "s") { e.preventDefault(); flush() }
+      if (e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); setWriting(!writing) }
+    }
+    window.addEventListener("keydown", key)
+    return () => window.removeEventListener("keydown", key)
+  }, [flush, mode, writing, setWriting, reading, preview, dialog])
+
+  function follow(target: Target) {
+    if (target.kind === "record") {
+      if (d.byId[target.id]) go("library", target.id)
+      else toast.error("这条知识记录已不可用")
+    } else if (notes.some(n => n.id === target.id)) open(target.id)
+    else toast.error("找不到这篇笔记，可能已移到回收站")
+  }
+  function jump(block: string) {
+    const area = scroller.current!
+    const heading = area.querySelector<HTMLElement>('.bn-block-outer[data-id="' + CSS.escape(block) + '"]')
+    if (!heading) return
+    if (area.parentElement!.clientWidth < 840) setMode(null)
+    area.scrollTo({ top: area.scrollTop + heading.getBoundingClientRect().top - area.getBoundingClientRect().top - 24,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })
+  }
+  function toggle(block: string) {
+    flush()
+    setFolded(prev => {
+      const next = new Set(prev)
+      if (next.has(block)) next.delete(block)
+      else next.add(block)
+      return next
+    })
+  }
+  function recover() {
+    if (note.rev <= session.revision) { toast.error("正在等待最新版本，请稍后重试"); return }
+    if (!window.confirm("丢弃本窗口的未保存草稿并载入最新版本？请先复制要保留的内容。")) return
+    dirty.current = false
+    window.clearTimeout(timer.current)
+    session.discard()
+    setSession(noteSession(note))
+    latest.current = note.title
+    setTitle(note.title)
+    setInfo(inspectNote(note.blocks))
+    setFolded(new Set())
   }
 
-  return (
-    <div className="flex min-h-full flex-col">
-      <div className="relative mx-auto w-full flex-1 px-4 pt-10 pb-16 md:px-6" style={{ maxWidth: width.value }}>
+  return <>
+    <div className="note-tools flex h-11 shrink-0 items-center gap-1 border-b px-2">
+      {reading ? <div className="flex min-w-0 flex-1 items-center gap-2 pl-2 text-meta text-muted-foreground"><BookOpen size={15}/>
+        <span className="truncate">折叠阅读</span><button className="shrink-0 text-primary" onClick={() => setFolded(new Set())}>展开并编辑</button>
+      </div> : <>
+        {!writing && <div className="note-formatting min-w-0 flex-1 overflow-x-auto"><Toolbar editor={editor as Ed}/></div>}
+        {writing && <span className="min-w-0 flex-1 truncate pl-3 text-meta text-muted-foreground">专注写作</span>}
+        <div className="flex items-center border-l pl-1">
+          <IconButton label="插入 Markdown" onClick={() => setDialog("markdown")}><FileCode2 size={16}/></IconButton>
+          <IconButton label="引用笔记或记录" onClick={() => setDialog("link")}><Link2 size={16}/></IconButton>
+        </div>
+      </>}
+      {!writing && <>
+        <IconButton label={pinned ? "取消置顶" : "置顶收藏"} active={pinned} onClick={() => notebook.togglePin(id)}><Star size={15} className={pinned ? "fill-current" : ""}/></IconButton>
+        <IconButton label="章节大纲" active={mode === "outline"} onClick={() => setMode(mode === "outline" ? null : "outline")}><ListTree size={16}/></IconButton>
+        <IconButton label="关联笔记与记录" active={mode === "links"} onClick={() => setMode(mode === "links" ? null : "links")}><Network size={16}/></IconButton>
+      </>}
+      <IconButton label={writing ? "退出专注" : "专注写作"} active={writing} onClick={() => setWriting(!writing)}>{writing ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>
+    </div>
+    <div className="relative flex min-h-0 flex-1">
+      <div className="note-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto" ref={scroller} onScroll={e => savePosition(id,e.currentTarget.scrollTop)}>
+      <div className="note-paper relative mx-auto min-h-full w-full pb-32" style={{ maxWidth: width.value }}>
         <WidthHandle side="left" width={width} />
         <WidthHandle side="right" width={width} />
-        <div className="px-[54px]">
-          <div className="h-5 text-list text-muted-foreground">{path.length ? path.join(" / ") : "最上级"}</div>
+        <div className="note-heading">
+          <div className="truncate text-meta text-muted-foreground">{["笔记", ...path].join("  /  ")}</div>
           <input
             id="note-title"
+            autoFocus={note.rev === 0 && !note.title && !session.draft.blocks.length}
+            aria-label="笔记标题"
             value={title}
+            readOnly={reading}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && !reading) {
+                e.preventDefault()
+                editor.setTextCursorPosition(editor.document[0], "start")
+                editor.focus()
+              }
+            }}
             onChange={(e) => {
               setTitle(e.target.value)
-              update({ title: e.target.value })
+              latest.current = e.target.value
+              update()
             }}
             placeholder="无标题笔记"
-            className="mt-1 w-full bg-transparent text-display font-semibold leading-snug outline-none placeholder:text-muted-foreground/50"
+            className="mt-2 w-full bg-transparent text-display font-semibold leading-snug tracking-tight outline-none placeholder:text-muted-foreground/50"
           />
           <div className="mt-4 h-px bg-border/40" aria-hidden />
         </div>
         <div
           className="mt-5"
+          onClickCapture={e => {
+            const anchor = (e.target as Element).closest("a")
+            const ref = parseReference(anchor?.getAttribute("href") ?? "")
+            if (ref) { e.preventDefault(); e.stopPropagation(); follow(ref) }
+          }}
           onKeyDownCapture={(e) => {
+            if (reading || e.nativeEvent.isComposing) return
+            if (e.key === "[" && !e.ctrlKey && !e.metaKey) {
+              const { selection, tr } = editor.prosemirrorState
+              if (selection.empty && selection.$from.parent.type.name !== "codeBlock" &&
+                  selection.$from.parentOffset > 0 && selection.$from.parent.textBetween(selection.$from.parentOffset - 1, selection.$from.parentOffset) === "[") {
+                e.preventDefault()
+                e.stopPropagation()
+                editor.prosemirrorView?.dispatch(tr.delete(selection.from - 1, selection.from))
+                setDialog("link")
+              }
+              return
+            }
             if (e.key !== "Tab") return
             // Tab 一律当缩进用：插四个空格，不做块嵌套，也不让浏览器把焦点移出编辑器。
             // Shift+Tab 反着来：删掉光标前最多四个空格。
@@ -165,29 +269,35 @@ export function NoteEditor({ id, path, onReady }: { id: string; path: string[]; 
           <BlockNoteView
             editor={editor}
             theme={resolvedTheme}
-            onChange={() => {
-              update({})
-              setChars(countChars(editor.document))
-            }}
+            editable={!reading}
+            onChange={update}
           />
         </div>
       </div>
-      {/* 贴在底部：笔记再长，底栏也和目录栏的底栏对齐 */}
-      <footer className={cn("sticky bottom-0 flex justify-center gap-3 bg-card px-4 text-meta text-muted-foreground", FOOT)}>
-        <span className="tabular-nums">{chars} 字</span>
-        <span className={cn((status.state === "conflict" || status.state === "error") && "text-destructive")}>
-          {status.state === "saved" ? "已保存" : status.state === "saving" ? "正在保存…" : status.state === "conflict" ? "版本冲突：请先复制当前修改，再刷新看最新版本" : `没保存：${status.reason}`}
-        </span>
-        {status.state === "error" && <button className="underline underline-offset-4" onClick={() => void saver.flush()}>重试保存</button>}
-        <span>自动保存到本地知识库</span>
-      </footer>
-      {preview && <ImageViewer src={preview} onClose={() => setPreview(null)} />}
+      </div>
+      {mode && !writing && <NotePanel mode={mode} setMode={setMode} id={id} info={info} folded={folded} hidden={hidden}
+        toggle={toggle} top={scroller} jump={jump} follow={follow}/>}
     </div>
-  )
+    <footer className="flex min-h-9 shrink-0 flex-wrap items-center justify-center gap-x-3 border-t bg-card px-3 py-1 text-meta text-muted-foreground">
+      <span className="tabular-nums">{info.chars} 字</span>
+      <span className={cn((status.state === "conflict" || status.state === "error") && "text-destructive")}>
+        {status.state === "saved" ? "已保存" : status.state === "saving" ? "正在保存…" : status.state === "conflict" ? "版本冲突，请先复制当前修改" : "没保存 · " + status.reason}
+      </span>
+      {status.state === "error" && <button className="underline" onClick={() => flush()}>重试保存</button>}
+      {status.state === "conflict" && <button className="underline" onClick={recover}>载入最新版本</button>}
+      {!writing && !reading && <span className="note-hint flex items-center gap-4 border-l pl-3">
+        <span>/ 命令</span>
+        <button className="hover:text-primary" onMouseDown={e => e.preventDefault()} onClick={() => setDialog("link")}>[[ 引用</button>
+        <button className="hover:text-primary" onClick={() => setWriting(true)}>Ctrl + Shift + F 专注</button>
+      </span>}
+    </footer>
+    {preview && <ImageViewer src={preview} onClose={() => setPreview(null)} />}
+    {dialog && <InsertDialog editor={editor as Ed} mode={dialog} close={() => setDialog(null)}/>}
+  </>
 }
 
 // 写作区宽度：拖动左右边缘调整，记在本机浏览器里
-const DEFAULT_WIDTH = 760
+const DEFAULT_WIDTH = 850
 function usePaperWidth() {
   const [value, setValue] = usePersistentState("info-spring-paper-width", DEFAULT_WIDTH)
   const save = (v: number) => setValue(Math.round(Math.min(1400, Math.max(480, v))))

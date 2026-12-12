@@ -1,420 +1,204 @@
-import { useState } from "react"
-import { diffChars } from "diff"
-import { Check, ChevronDown } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { CheckCheck, Clock3, History, Inbox, Layers, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Progress } from "@/components/ui/progress"
-import { Textarea } from "@/components/ui/textarea"
-import { PageHeader } from "@/components/Section"
-import { REVIEW_GROUPS, isOpenStatus, type DiffPart, type Proposal, type ReviewGroupInfo, type ReviewRun } from "@/data/types"
-import { op, reasonOf } from "@/lib/api"
-import { useData, useReviewState } from "@/state/data"
+import { REVIEW_GROUPS, type Proposal } from "@/data/types"
+import { reasonOf } from "@/lib/api"
+import { availableBatches, batchMatches, filterQueue, organize, type Batch, type Bucket, type Filter } from "@/lib/reviewQueue"
+import { usePersistentState } from "@/lib/usePersistentState"
+import { useData } from "@/state/data"
 import { cn } from "@/lib/utils"
+import { Detail } from "./review/Detail"
+import { Compare } from "./review/Compare"
+import { Timeline } from "./review/Timeline"
+import { QueueList } from "./review/QueueList"
+import { useDecisions } from "./review/useDecisions"
 
-// 评审页（前端页面说明 2.4、评审页对接）。状态全部由服务判定；页面只显示、只把你的决定交给服务。
-
-const monthDay = (iso: string) => {
-  const t = new Date(iso)
-  return Number.isNaN(t.getTime()) ? iso : `${t.getMonth() + 1} 月 ${t.getDate()} 日`
-}
-const clock = (iso: string) => {
-  const t = new Date(iso)
-  return Number.isNaN(t.getTime()) ? "" : `${monthDay(iso)} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`
-}
-
-/** 交一个决定；失败时弹出原因，返回服务的结果。 */
-async function submit(name: string, input: Record<string, unknown>, refresh: () => Promise<void>) {
-  const result = await op<Record<string, unknown>>(name, input)
-  await refresh()
-  return result
-}
+const tabs = ["待处理", "稍后看", "历史"] as const
 
 export function Review() {
-  const { runs, loaded } = useData()
-  const { visible, pending, keyPending } = useReviewState()
-  const total = visible.length
-  const finished = total - pending.length
-  const severalRuns = new Set(visible.map((p) => p.run_id)).size > 1
+  const { proposals, runs, loaded, error, refresh } = useData()
+  const [laterIds, setLaterIds] = usePersistentState<string[]>("spring-review-later", [])
+  const later = useMemo(() => new Set(laterIds), [laterIds])
+  const model = useMemo(() => organize(proposals, later), [proposals, later])
+  const { buckets, pending } = model
+  const [tab, setTab] = useState<Bucket>("待处理")
+  const [filter, setFilter] = useState<Filter>("全部类型")
+  const [query, setQuery] = useState("")
+  const [cursor, setCursor] = useState({id: "", index: 0})
+  const [showList, setShowList] = useState(false)
+  const [timeline, setTimeline] = useState(false)
+  const [preview, setPreview] = useState<Batch | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const actions = useDecisions()
+  const { busy, closure, setClosure, undo } = actions
+  const rows = useMemo(() => filterQueue(buckets[tab], filter, query), [buckets, tab, filter, query])
+  const batches = useMemo(() => tab === "待处理" ? availableBatches(pending, rows) : [], [pending, rows, tab])
+  const found = rows.findIndex(p => p.proposal_id === cursor.id)
+  const index = found >= 0 ? found : Math.min(cursor.index, rows.length - 1)
+  const current: Proposal | undefined = rows[index]
+  const keyCount = pending.filter(p => p.group === "涉及你的决定" || p.group === "含义变动").length
+  const filtered = filter !== "全部类型" || query !== ""
+  const previewValid = preview && batches.some(item => batchMatches(item, preview))
 
-  const groups = REVIEW_GROUPS.map((g) => {
-    const items = visible.filter((p) => p.group === g.group)
-    return { ...g, items, left: items.filter((p) => isOpenStatus(p.status)) }
-  }).filter((g) => g.items.length > 0)
+  useEffect(() => {
+    if (current && (cursor.id !== current.proposal_id || cursor.index !== index)) {
+      setCursor({id: current.proposal_id, index})
+    }
+  }, [current, cursor, index])
 
-  return (
-    <div className="mx-auto max-w-4xl px-4 py-8 md:px-8">
-      <PageHeader title="待评审的改动" />
+  const leave = () => !busy && (!dirty || window.confirm("有尚未提交的修改或意见，放弃后离开吗？"))
+  const choose = (i: number) => {
+    if (!rows[i] || (i !== index && !leave())) return
+    setCursor({id: rows[i].proposal_id, index:i})
+    setShowList(false)
+  }
+  const switchTo = (next: Bucket, id = "") => {
+    if (!leave()) return
+    setTab(next)
+    setQuery("")
+    setFilter("全部类型")
+    setCursor({id, index: 0})
+    setShowList(false)
+  }
+  const jump = (id: string) => {
+    const target = tabs.find(key => buckets[key].some(p => p.proposal_id === id))
+    if (target) switchTo(target, id)
+    else toast("该建议已被取代，请查看最新记录")
+  }
+  const defer = () => {
+    if (!current || tab === "历史" || !leave()) return
+    const id = current.proposal_id
+    const activeIds = new Set(pending.map(p => p.proposal_id))
+    setLaterIds(prev => (later.has(id) ? prev.filter(x => x !== id) : [...prev, id]).filter(x => activeIds.has(x)))
+    toast(later.has(id) ? "已移回待处理" : "已移到稍后看，未提交决定")
+  }
 
-      {runs.length > 0 && <Timeline runs={runs} />}
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || busy || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) ||
+        document.querySelector('[role="dialog"]')) return
+      const k = e.key.toLowerCase()
+      if (k === "j" || k === "k") {
+        e.preventDefault()
+        choose(index + (k === "j" ? 1 : -1))
+      } else if (k === "h" && !e.repeat && !showList) {
+        e.preventDefault()
+        defer()
+      }
+    }
+    window.addEventListener("keydown", key)
+    return () => window.removeEventListener("keydown", key)
+  })
 
-      <div className="mb-6 grid grid-cols-3 gap-3">
-        <Stat label="待处理" value={String(pending.length)} />
-        <Stat label="关键改动" value={String(keyPending.length)} />
-        <Stat label="已处理" value={`${finished} / ${total}`}>
-          <Progress value={total ? (finished / total) * 100 : 0} className="mt-3 h-1.5" />
-        </Stat>
+  const acceptBatch = async () => {
+    if (!preview || !previewValid || busy) return
+    await actions.send(preview.name, { group: preview.group, proposal_ids: preview.items.map(x => x.proposal_id) }, result => {
+      if (result.ok) {
+        setPreview(null)
+        toast.success("本批已处理，可在历史中逐条撤回")
+      } else toast.error(reasonOf(result))
+    }, preview)
+  }
+
+  return <div data-view="review" className="spring-enter flex h-full min-h-0 flex-col bg-card">
+    <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b px-3 py-2 md:gap-x-4 md:px-6">
+      <h1 className="text-heading font-semibold">评审</h1>
+      <span className="text-meta text-muted-foreground" aria-live="polite">待定 {pending.length} 条</span>
+      {keyCount > 0 && <button aria-pressed={filter === "关键改动"} className={cn("rounded-md px-2 py-1 text-meta font-medium", filter === "关键改动" ? "bg-primary text-primary-foreground" : "bg-warning-soft text-warning")}
+        title="切换关键改动筛选" onClick={() => {
+          if (!leave()) return
+          const next = filter === "关键改动" ? "全部类型" : "关键改动"
+          const remaining = filterQueue(buckets.待处理, "关键改动", "")
+          setTab(next === "关键改动" && !remaining.length ? "稍后看" : "待处理")
+          setQuery("")
+          setFilter(next)
+          setCursor({ id: "", index: 0 })
+          setShowList(false)
+        }}>关键 {keyCount} 条</button>}
+      <div className="ml-auto flex items-center gap-2">
+        {!!runs.length && <Button size="sm" variant="ghost" className="px-1.5" onClick={() => setTimeline(true)}><History/>复核进度</Button>}
       </div>
-
-      {loaded && total === 0 ? (
-        <p className="text-muted-foreground">还没有待评审的改动。新开一个 Agent 窗口说“复核一下 Info Spring”，它会自动查完全库，提出的改动出现在这里：接受就照做，拒绝就丢弃。</p>
-      ) : (
-        <div className="space-y-3">
-          {groups.map((g) => (
-            <Group key={g.group} group={g} runs={runs} showRun={severalRuns} />
-          ))}
-        </div>
-      )}
     </div>
-  )
-}
-
-// 复核时间线：每次复核一行，新的在上；全部处理完的旧轮次收成一行
-function Timeline({ runs }: { runs: ReviewRun[] }) {
-  const [showOld, setShowOld] = useState(false)
-  const { refresh } = useData()
-  const endRun = async (r: ReviewRun) => {
-    if (!window.confirm(`结束这次复核？已查的部分都会保留，下次复核从没查过的接着查。`)) return
-    const result = await op("review_end", { run_id: r.run_id })
-    if (!result.ok) {
-      toast.error(reasonOf(result))
-      return
-    }
-    await refresh()
-    toast.success("这一轮复核已结束，进度保留")
-  }
-  const active = runs.filter((r, i) => i === 0 || !r.finished || r.pending > 0)
-  const old = runs.filter((r) => !active.includes(r))
-  const row = (r: ReviewRun) => (
-    <li key={r.run_id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5">
-      <span className="font-medium">{monthDay(r.started_at)}开始</span>
-      <span className="text-body text-muted-foreground">
-        {r.finished ? "已结束" : "未结束"}，{r.goals.map((g) => `${g.goal} ${g.checked}/${g.total}${g.goal === "好读成体系" ? " 棵" : " 条"}`).join("，")}
-        {!r.finished && `，最后活动 ${clock(r.last_activity)}`}
-      </span>
-      <span className={cn("text-body tabular-nums", !r.finished && "ml-auto")}>
-        提出 {r.proposals} 处{r.auto_applied ? `（自动生效 ${r.auto_applied} 处）` : ""}，待处理 {r.pending}
-      </span>
-      {!r.finished && (
-        <Button size="sm" variant="outline" className="h-7 px-2 text-meta" title="结束这一轮复核；已查的判断保留，下次接着查" onClick={() => void endRun(r)}>
-          结束本轮
-        </Button>
-      )}
-    </li>
-  )
-  return (
-    <section className="mb-4 overflow-hidden rounded-lg border bg-card">
-      <header className="border-b px-4 py-2.5 text-body font-semibold">复核时间线</header>
-      <ul className="divide-y">
-        {active.map(row)}
-        {old.length > 0 &&
-          (showOld ? old.map(row) : (
-            <li className="px-4 py-2.5 text-body text-muted-foreground">
-              更早 {old.length} 次，已全部处理 <button className="text-primary hover:underline" onClick={() => setShowOld(true)}>点开看</button>
-            </li>
-          ))}
-      </ul>
-    </section>
-  )
-}
-
-function Stat({ label, value, children }: { label: string; value: string; children?: React.ReactNode }) {
-  return (
-    <div className="rounded-lg border bg-card px-4 py-3">
-      <div className="text-meta text-muted-foreground">{label}</div>
-      <div className="text-title font-semibold leading-tight tabular-nums">{value}</div>
-      {children}
-    </div>
-  )
-}
-
-function Group({ group, runs, showRun }: { group: ReviewGroupInfo & { items: Proposal[]; left: Proposal[] }; runs: ReviewRun[]; showRun: boolean }) {
-  const [open, setOpen] = useState(group.key && group.left.length > 0)
-  const { refresh } = useData()
-  // 整组接受只对位置变动组（G16）：组内全部是“待处理”（没有没接受的依赖）
-  const canAcceptAll = group.group === "位置变动" && group.left.length > 1 && group.left.every((p) => p.status === "待处理")
-  // 信息无损的简介改写：被删的字在正文里还查得到，可以一次接受（G16 补充）
-  const lossless = group.left.filter((p) => p.losslessBatch)
-
-  return (
-    <Collapsible open={open} onOpenChange={setOpen} className="overflow-hidden rounded-lg border bg-card">
-      <CollapsibleTrigger className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted">
-        <div className="min-w-0 flex-1">
-          <div className="text-heading font-semibold leading-snug">{group.group}</div>
-          <div className="text-body text-muted-foreground">{group.desc}</div>
-        </div>
-        <span className="shrink-0 text-body tabular-nums">
-          {group.left.length ? `${group.left.length} 处待处理` : <span className="text-muted-foreground">已处理完</span>}
-        </span>
-        <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="divide-y border-t">
-          {lossless.length > 0 && (
-            <div className="flex items-center justify-between gap-3 bg-muted/50 px-4 py-2.5">
-              <span className="text-body">
-                其中 {lossless.length} 处只是把细节挪进正文，被删的字在正文里还查得到。
-              </span>
-              <Button size="sm" onClick={async () => {
-                const result = await submit("accept_lossless", { group: group.group }, refresh)
-                if (result.ok) toast.success(`已接受 ${lossless.length} 处信息无损的改写`)
-                else toast.error(reasonOf(result))
-              }}>接受这 {lossless.length} 处</Button>
+    {error && <div role="alert" className="bg-destructive-soft px-4 py-1 text-list text-destructive">{error} <button className="underline" onClick={() => void refresh()}>重试</button></div>}
+    <div className="review-layout min-h-0 flex-1" data-list={showList || !current}>
+      <section className="review-list min-h-0 min-w-0 flex-col border-r bg-background">
+        <div className="shrink-0 border-b px-3 pb-3 pt-2">
+          <div className="mb-2 flex justify-between gap-1">
+            {tabs.map(key => <button key={key} aria-pressed={key === tab} onClick={() => switchTo(key)}
+              className={cn("flex items-center gap-1 rounded-md px-2 py-1.5 text-list transition-colors", key === tab ? "bg-card font-semibold text-primary shadow-xs" : "text-muted-foreground hover:bg-muted")}>
+              {key}<span className="text-xs tabular-nums">{buckets[key].length}</span>
+            </button>)}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-card px-2 focus-within:ring-2 focus-within:ring-primary/30">
+              <Search className="size-4 shrink-0 text-muted-foreground"/>
+              <input value={query} aria-label="搜索建议" placeholder="搜索建议" disabled={busy || dirty}
+                onChange={e => { setQuery(e.target.value); setCursor({id:"",index:0}) }}
+                className="h-8 w-full min-w-0 text-list outline-none"/>
+              {query && <button disabled={busy || dirty} aria-label="清空搜索" onClick={() => setQuery("")}><X size={14}/></button>}
             </div>
-          )}
-          {canAcceptAll && (
-            <div className="flex items-center justify-between gap-3 bg-muted/50 px-4 py-2.5">
-              <span className="text-body">这一组只是挪位置，内容不变。</span>
-              <Button size="sm" onClick={async () => {
-                const result = await submit("accept_group", { group: group.group }, refresh)
-                if (result.ok) toast.success(`已接受 ${group.left.length} 处改动`)
-                else toast.error(reasonOf(result))
-              }}>全部接受</Button>
-            </div>
-          )}
-          {group.items.map((p) => (
-            <ChangeRow key={p.proposal_id} p={p} runLabel={showRun ? runs.find((r) => r.run_id === p.run_id)?.started_at : undefined} />
-          ))}
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
-
-type Closure = { items: { kind: string; text: string }[]; seqs: number[] }
-
-function ChangeRow({ p, runLabel }: { p: Proposal; runLabel?: string }) {
-  const { d, proposals, refresh } = useData()
-  const [expanded, setExpanded] = useState(false)
-  const [mode, setMode] = useState<"idle" | "reject" | "edit">("idle")
-  const [comment, setComment] = useState("")
-  const [edited, setEdited] = useState(p.after ?? "")
-  const [editError, setEditError] = useState<string | null>(null)
-  const [closure, setClosure] = useState<Closure | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  const summaryOf = (id: string) => proposals.find((x) => x.proposal_id === id)?.summary ?? id
-  const titleOf = (id: string) => d.byId[id]?.title ?? id
-  const blockedBy = p.status === "需先接受依赖" ? p.dependencies.filter((dep) => proposals.find((x) => x.proposal_id === dep)?.decided?.decision !== "接受") : []
-  const decided = p.decided
-  const canEdit = p.kind === "content_revised" && p.after !== null
-
-  const decide = async (decision: string, options: Record<string, unknown>, done: string) => {
-    setBusy(true)
-    const result = await submit("decide", { proposal_id: p.proposal_id, decision, options }, refresh)
-    setBusy(false)
-    if (result.ok) {
-      setMode("idle")
-      setEditError(null)
-      toast.success(done)
-    } else if (decision === "修改后接受") setEditError(reasonOf(result))
-    else toast.error(reasonOf(result))
-  }
-
-  // 撤回（G18）：有牵连时服务不动数据、给出清单；你确认后带着清单再交一次
-  const undo = async (confirm?: number[]) => {
-    if (!decided) return
-    setBusy(true)
-    const result = await submit("undo", { decision_id: decided.decision_id, ...(confirm ? { confirm } : {}) }, refresh)
-    setBusy(false)
-    if (result.ok) {
-      setClosure(null)
-      toast("已撤回")
-      return
-    }
-    const blocked = result.errors[0]?.code === "UNDO_BLOCKED" ? (result.result as { closure?: Closure["items"]; closure_seqs?: number[] } | undefined) : undefined
-    if (blocked?.closure && blocked.closure_seqs) setClosure({ items: blocked.closure, seqs: blocked.closure_seqs })
-    else toast.error(reasonOf(result))
-  }
-
-  const commentOption = comment.trim() ? { comment: comment.trim() } : {}
-
-  return (
-    <div className="px-4 py-3.5">
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">{p.summary}</p>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-body">
-            {p.status === "已失效（依赖被拒）" ? (
-              <span className="text-warning">依赖的“{summaryOf(p.dependencies[0] ?? "")}”被拒绝，这处改动已失效</span>
-            ) : p.status === "需重新检查" ? (
-              <span className="text-muted-foreground">记录在这之后改过，下次复核重新检查</span>
-            ) : decided ? null : p.choice ? (
-              <span className="text-destructive">需要你选一个</span>
-            ) : p.check && p.check.findings.length > 0 ? (
-              <span className="text-destructive">{p.check.findings.join("；")}</span>
-            ) : p.group === "文字润色" ? (
-              <span className="inline-flex items-center gap-1 text-muted-foreground"><Check className="size-4" />检查通过</span>
-            ) : null}
-            <span className="text-meta text-muted-foreground">{p.target_title || titleOf(p.target)}</span>
-            <span className="rounded border px-1 text-meta text-muted-foreground" title="提出它的复核目标">{p.goal}</span>
-            {runLabel && <span className="text-meta text-muted-foreground">{monthDay(runLabel)}复核</span>}
+            <select aria-label="筛选建议" className="h-[34px] max-w-[116px] rounded-md border bg-card px-1 text-meta" value={filter} disabled={busy || dirty}
+              onChange={e => { setFilter(e.target.value as Filter); setCursor({id:"",index:0}) }}>
+              <option>全部类型</option>
+              {tab !== "历史" && <option>关键改动</option>}
+              {REVIEW_GROUPS.map(g => <option key={g.group} title={g.desc}>{g.group}</option>)}
+              <option>{tab === "历史" ? "自动生效" : "有前置条件"}</option>
+            </select>
           </div>
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {decided ? (
-            <>
-              <span className={cn("text-body", decided.decision === "拒绝" ? "text-muted-foreground" : "text-primary")}>
-                {decided.decision === "拒绝" ? "已拒绝" : decided.auto ? "自动生效" : "已接受"}
-              </span>
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void undo()}>撤回</Button>
-            </>
-          ) : !isOpenStatus(p.status) || p.choice || mode !== "idle" ? null : (
-            <>
-              <Button size="sm" disabled={busy || blockedBy.length > 0} onClick={() => void decide("接受", commentOption, "已接受，写入了新版本")}>接受</Button>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => { setMode("reject"); setExpanded(true) }}>拒绝</Button>
-            </>
-          )}
+        {batches.map(batch => <button key={batch.group} disabled={busy || dirty} className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-left text-meta font-medium text-primary hover:bg-accent"
+          onClick={() => setPreview(batch)}><Layers size={15}/>预览 {batch.items.length} 条{batch.name === "accept_group" ? "位置变动" : "简介改写"}</button>)}
+        {current ? <QueueList rows={rows} index={index} choose={choose} busy={busy}/> :
+          <div className="p-6 text-center text-list text-muted-foreground">
+            {!loaded ? "正在读取…" : filtered ? "没有匹配的建议" : tab === "待处理" ? "待处理列表已清空" : tab === "稍后看" ? "没有暂存的建议" : "还没有历史记录"}
+            {filtered && <button className="mt-2 block w-full text-primary" onClick={() => switchTo(tab)}>清除筛选</button>}
+          </div>}
+        <div className="review-keys shrink-0 items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
+          <span><kbd>J</kbd> <kbd>K</kbd> 切换</span><span><kbd>H</kbd> 稍后</span><span><kbd>Ctrl ↵</kbd> 接受</span>
         </div>
+      </section>
+      <div className="review-right min-h-0 min-w-0">
+        {current ? <Detail key={current.proposal_id} p={current} model={model} actions={actions} index={index} count={rows.length}
+          back={() => setShowList(true)} step={delta => choose(index + delta)} jump={jump} defer={defer} later={later.has(current.proposal_id)}
+          navigationLocked={setDirty}/> :
+          <div className="grid h-full place-content-center justify-items-center gap-3 px-6 text-center">
+            {filtered ? <Search className="size-8 text-muted-foreground"/> : tab === "待处理" && !pending.length ? <CheckCheck className="size-9 text-primary"/> : <Inbox className="size-9 text-primary"/>}
+            <h2 className="text-heading font-semibold">{!loaded ? "正在读取…" : filtered ? "没有匹配的建议" : tab === "待处理" && !pending.length ? "没有待评审的改动" : "这里暂时没有建议"}</h2>
+            {!filtered && !!buckets.稍后看.length && tab === "待处理" && <Button variant="outline" onClick={() => switchTo("稍后看")}><Clock3/>继续看暂存的 {buckets.稍后看.length} 条</Button>}
+            {!filtered && !!buckets.历史.length && tab !== "历史" && <Button variant="ghost" onClick={() => switchTo("历史")}><History/>查看历史</Button>}
+            {!proposals.length && loaded && <p className="max-w-sm text-list text-muted-foreground">在新的 Agent 对话里说“复核一下 Info Spring”，建议会出现在这里。</p>}
+          </div>}
       </div>
-
-      {blockedBy.length > 0 && <p className="mt-1 text-meta text-muted-foreground">先接受“{summaryOf(blockedBy[0])}”</p>}
-
-      {p.choice && !decided && isOpenStatus(p.status) && (
-        <div className="mt-3 grid gap-2 sm:grid-cols-3">
-          {[p.choice.a, p.choice.b].map((id) => (
-            <button key={id} disabled={busy} className="rounded-md border px-3 py-2.5 text-left hover:border-primary hover:bg-accent"
-              onClick={() => void decide("二选一", { keptRecord: id }, `已保留：${titleOf(id)}`)}>
-              保留：{titleOf(id)}
-            </button>
-          ))}
-          <button disabled={busy} className="rounded-md border px-3 py-2.5 text-left hover:border-primary hover:bg-accent"
-            onClick={() => void decide("二选一", { notContradiction: true }, "已记下：两条都对，不矛盾")}>
-            两条都对，不矛盾
-          </button>
-        </div>
-      )}
-
-      {decided?.comment && (
-        <p className="mt-2 rounded-md bg-muted px-3 py-2 text-body">你的意见：{decided.comment}<span className="text-muted-foreground"> · 下次复核会先读到</span></p>
-      )}
-
-      {(p.before !== null || p.after !== null || p.reason) && (
-        <button className="mt-2 text-meta text-muted-foreground hover:text-foreground" onClick={() => setExpanded((e) => !e)}>
-          {expanded ? "收起对照" : "展开对照"}
-        </button>
-      )}
-
-      {expanded && (
-        <div className="mt-2 space-y-3">
-          {mode === "edit" ? (
-            <div>
-              <Textarea id={`edit-${p.proposal_id}`} value={edited} onChange={(e) => setEdited(e.target.value)} className="min-h-24 text-body" />
-              {editError && <p className="mt-1 text-body text-destructive">{editError}</p>}
-            </div>
-          ) : p.check ? (
-            <GroupDiff groups={p.check.diff} />
-          ) : p.before !== null || p.after !== null ? (
-            <InlineDiff before={p.before ?? ""} after={p.after ?? ""} />
-          ) : null}
-          <div className="space-y-1">
-            <div className="text-meta text-muted-foreground">复核说为什么改</div>
-            <p className="text-body leading-relaxed">
-              {p.reason}
-              {p.cites.map((c) => <span key={c.source_id + c.quote}> 原始记录写着“{c.quote}”。</span>)}
-            </p>
-          </div>
-
-          {mode === "reject" && (
-            <div className="space-y-2">
-              <Textarea id={`comment-${p.proposal_id}`} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="给下次复核的意见，可以不写。例如：这个条件是故意省略的，不要补。" className="min-h-16" />
-              <div className="flex gap-2">
-                <Button variant="destructive" size="sm" disabled={busy} onClick={() => void decide("拒绝", commentOption, "已拒绝")}>确认拒绝</Button>
-                <Button variant="ghost" size="sm" onClick={() => setMode("idle")}>取消</Button>
-              </div>
-            </div>
-          )}
-
-          {mode === "edit" && (
-            <div className="space-y-2">
-              <Textarea id={`edit-comment-${p.proposal_id}`} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="给下次复核的意见，可以不写。" className="min-h-16" />
-              <div className="flex gap-2">
-                <Button size="sm" disabled={busy} onClick={() => void decide("修改后接受", { editedValue: edited, ...commentOption }, "已按你改的文字接受")}>保存并接受</Button>
-                <Button variant="ghost" size="sm" onClick={() => { setMode("idle"); setEdited(p.after ?? ""); setEditError(null) }}>取消</Button>
-              </div>
-            </div>
-          )}
-
-          {mode === "idle" && !decided && p.status === "待处理" && canEdit && (
-            <Button variant="outline" size="sm" onClick={() => setMode("edit")}>修改后接受</Button>
-          )}
-        </div>
-      )}
-
-      <Dialog open={closure !== null} onOpenChange={(o) => !o && setClosure(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>撤回“{p.summary}”需要同时撤回</DialogTitle>
-            <DialogDescription>这些内容建立在它上面，只撤回它会留下对不上的东西。</DialogDescription>
-          </DialogHeader>
-          <ul className="space-y-1.5 text-body">
-            {closure?.items.map((item, i) => <li key={i}>· {item.kind}：{item.text}</li>)}
-          </ul>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setClosure(null)}>取消</Button>
-            <Button disabled={busy} onClick={() => closure && void undo(closure.seqs)}>一起撤回</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
-  )
-}
-
-// 一句话的左右对照：左边原文、右边改后；删的标旧色，加的标新色
-type Segment = { kind: "same" | "add" | "del"; text: string }
-
-function sideOf(parts: readonly Segment[], keep: "old" | "new") {
-  return parts
-    .filter((part) => (keep === "old" ? part.kind !== "add" : part.kind !== "del"))
-    .map((part, i) => ({ key: i, text: part.text, changed: part.kind !== "same" }));
-}
-
-function DiffText({ parts, side }: { parts: readonly Segment[]; side: "old" | "new" }) {
-  return (
-    <p className="whitespace-pre-wrap break-words leading-[1.85]">
-      {sideOf(parts, side).map((part) =>
-        part.changed ? (
-          <span key={part.key} className={cn("rounded-sm", side === "old" ? "bg-diff-del text-muted-foreground line-through" : "bg-diff-add")}>
-            {part.text}
-          </span>
-        ) : (
-          <span key={part.key}>{part.text}</span>
-        ),
-      )}
-    </p>
-  )
-}
-
-/** 左右对照的容器：一行标题“改之前 / 改之后”，下面每句一行两栏。 */
-function SideBySide({ rows }: { rows: readonly (readonly Segment[])[] }) {
-  return (
-    <div className="overflow-hidden rounded-md border bg-background">
-      <div className="grid grid-cols-2 border-b px-3 py-1.5 text-meta text-muted-foreground">
-        <span>改之前</span>
-        <span className="border-l pl-3">改之后</span>
-      </div>
-      {rows.map((parts, row) => (
-        <div key={row} className="grid grid-cols-2 border-b px-3 py-2 last:border-b-0">
-          <div className="pr-2"><DiffText parts={parts} side="old" /></div>
-          <div className="border-l pl-3"><DiffText parts={parts} side="new" /></div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-// 程序算好的逐组差异（文字修订）：每组一行，左右对照
-function GroupDiff({ groups }: { groups: DiffPart[][] }) {
-  return <SideBySide rows={groups} />
-}
-
-// 其余改动（移动、新建等）：前后两段文字直接按字比较，同样左右对照
-function InlineDiff({ before, after }: { before: string; after: string }) {
-  const segments: Segment[] = diffChars(before, after).map((part) => ({
-    kind: part.added ? "add" : part.removed ? "del" : "same",
-    text: part.value,
-  }))
-  return <SideBySide rows={[segments]} />
+    <Dialog open={timeline} onOpenChange={setTimeline}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader><DialogTitle>复核进度</DialogTitle><DialogDescription>按轮次查看检查范围、待处理建议和自动生效的改动。</DialogDescription></DialogHeader>
+        <Timeline runs={runs}/>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={!!preview} onOpenChange={o => !o && !busy && setPreview(null)}>
+      <DialogContent className="flex max-h-[86dvh] flex-col sm:max-w-3xl">
+        <DialogHeader><DialogTitle>确认这 {preview?.items.length} 条{preview?.group}</DialogTitle>
+          <DialogDescription>{preview?.name === "accept_group" ? "仅涉及位置或关联调整。" : "正文仍保留被删细节，请检查新增表述。"}请先核对下面每条改动。</DialogDescription></DialogHeader>
+        <div className="min-h-0 space-y-4 overflow-auto">{preview?.items.map(p => <div key={p.proposal_id} className="space-y-1">
+          <h3 className="font-medium">{p.summary}</h3><p className="text-list text-muted-foreground">{p.target_title} · {p.reason}</p><Compare p={p} split/>
+        </div>)}</div>
+        {!previewValid && <p role="alert" className="text-warning">队列已变化，请关闭后重新预览。</p>}
+        <DialogFooter><Button variant="outline" onClick={() => setPreview(null)} disabled={busy}>取消</Button>
+          <Button disabled={!previewValid || busy} onClick={() => void acceptBatch()}>接受这 {preview?.items.length} 条</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={!!closure} onOpenChange={o => !o && setClosure(null)}>
+      <DialogContent className="max-h-[85dvh] overflow-auto">
+        <DialogHeader><DialogTitle>撤回「{closure?.title}」会同时撤回以下改动</DialogTitle>
+          <DialogDescription>这些内容依赖这项决定，请核实范围。</DialogDescription></DialogHeader>
+        <ul className="space-y-2 text-list">{closure?.items.map((item, i) => <li key={i}>{item.kind} · {item.text}</li>)}</ul>
+        <DialogFooter><Button variant="ghost" onClick={() => setClosure(null)}>取消</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => closure && void undo(closure.id, closure.title, closure.seqs)}>一起撤回</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </div>
 }

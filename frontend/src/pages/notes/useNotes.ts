@@ -37,7 +37,7 @@ export function folderAndDescendants(folders: Folder[], id: string): Set<string>
 // “选中的文件夹”决定新建放在哪：点文件夹选中它；打开笔记时选中笔记所在的文件夹；什么都没选就是最上级。
 export function useNotes() {
   const { notes, folders, refresh } = useData()
-  const { currentNote, setCurrentNote, noteFolder, setNoteFolder } = useUi()
+  const { currentNote, setCurrentNote, noteFolder, setNoteFolder, notebook } = useUi()
   const note = notes.find((n) => n.id === currentNote)
   const target = noteFolder !== null && folders.some((f) => f.id === noteFolder) ? noteFolder : null
 
@@ -84,7 +84,7 @@ export function useNotes() {
   }
   const trashNote = async (noteId: string) => {
     if (await run("note_trash", { note_id: noteId })) {
-      if (noteId === currentNote) setCurrentNote(undefined)
+      notebook.close(noteId)
       toast("已移到回收站")
     }
   }

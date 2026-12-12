@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react"
-import { ChevronRight, FilePlus, Folder as FolderIcon, FolderPlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { ChevronRight, FilePlus, Folder as FolderIcon, FolderPlus, MoreHorizontal, Pencil, Star, FileText, Trash2 } from "lucide-react"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
   DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import type { useNotebook } from "@/lib/notebook"
 import type { Folder, Note } from "@/data/types"
 import { cn } from "@/lib/utils"
 import { folderAndDescendants, folderLabel } from "@/pages/notes/useNotes"
@@ -31,6 +32,7 @@ export function acceptsDrag(e: DragEvent): boolean {
 }
 
 export type TreeActions = {
+  notebook: ReturnType<typeof useNotebook>
   folders: Folder[]
   notes: Note[]
   currentNote?: string
@@ -51,7 +53,7 @@ export type TreeActions = {
   setOpen: (folderId: string, open: boolean) => void
 }
 
-const rowAction = "grid size-6 shrink-0 place-items-center rounded text-muted-foreground opacity-0 hover:bg-card hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+const rowAction = "grid size-6 shrink-0 place-items-center rounded text-muted-foreground md:opacity-0 hover:bg-card hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
 
 // 多级文件夹树：点文件夹选中它（新建放到这里）；每行右边的“⋯”里有移动、改名、删除；可以拖拽
 export function FolderTree({ parent, depth, a }: { parent: string | null; depth: number; a: TreeActions }) {
@@ -134,24 +136,34 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
   )
 }
 
-export function NoteRow({ note, a, indent = 8 }: { note: Note; a: TreeActions; indent?: number }) {
+export function NoteRow({ note, a, indent = 8, pinned }: { note: Note; a: TreeActions; indent?: number; pinned?: boolean }) {
   const [menu, setMenu] = useState(false)
   return (
     <div
+      onDragOver={e => { if (pinned && acceptsDrag(e)) e.preventDefault() }}
+      onDrop={e => {
+        if (!pinned) return
+        const item = readDrag(e)
+        if (item?.kind !== "note") return
+        e.preventDefault()
+        if (a.notebook.pins.includes(item.id)) a.notebook.move("pins", item.id, note.id)
+        else a.notebook.togglePin(item.id)
+      }}
       onContextMenu={(e) => {
         e.preventDefault()
         setMenu(true)
       }}
       draggable
       onDragStart={(e) => dragStart(e, { kind: "note", id: note.id })}
-      className={cn("group flex items-center gap-1 rounded-md pr-1", note.id === a.currentNote ? "bg-accent" : "hover:bg-muted")}
+      className={cn("group flex items-center gap-1 rounded-md pr-1", note.id === a.currentNote ? "bg-accent text-accent-foreground" : "hover:bg-muted")}
       style={{ paddingLeft: indent }}
     >
-      <button onClick={() => a.onOpen(note.id)} className="flex min-w-0 flex-1 items-baseline justify-between gap-2 py-[5px] text-left text-list">
+      <button onClick={() => a.onOpen(note.id)} title={note.title || "无标题笔记"} className="flex min-w-0 flex-1 items-center gap-2 py-[6px] text-left text-list">
+        {a.notebook.pins.includes(note.id) ? <Star className="size-3.5 shrink-0 fill-primary text-primary"/> : <FileText className="size-3.5 shrink-0 opacity-60"/>}
         <span className="truncate">{note.title || "无标题笔记"}</span>
-        <time className="shrink-0 font-mono text-badge text-muted-foreground group-hover:hidden">{note.updated}</time>
       </button>
       <RowMenu label={`“${note.title || "无标题笔记"}”的操作`} open={menu} setOpen={setMenu}>
+        <DropdownMenuItem onClick={() => a.notebook.togglePin(note.id)}><Star />{a.notebook.pins.includes(note.id) ? "取消置顶" : "置顶收藏"}</DropdownMenuItem>
         <MoveToMenu folders={a.folders} exclude={new Set()} current={note.folderId} onPick={(to) => a.onMoveNote(note.id, to)} />
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-destructive" onClick={() => a.onTrashNote(note.id)}><Trash2 />移到回收站</DropdownMenuItem>

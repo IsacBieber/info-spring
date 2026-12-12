@@ -1,31 +1,25 @@
-import { useState } from "react"
 import { BAR, ExpandButton } from "@/components/PaneButtons"
 import { cn } from "@/lib/utils"
-import { NoteEditor } from "@/pages/notes/NoteEditor"
-import { Toolbar, type Ed } from "@/pages/notes/Toolbar"
-import { Welcome } from "@/pages/notes/Welcome"
-import { folderPath, useNotes } from "@/pages/notes/useNotes"
+import { useUi } from "@/state/ui"
+import { NoteEditor } from "./NoteEditor"
+import { NoteTabs } from "./NoteTabs"
+import { Welcome } from "./Welcome"
+import { folderPath, useNotes } from "./useNotes"
 
-// 笔记页的内容区：顶部一行格式按钮，下面是纸面；没有打开笔记时显示启动页。移动、删除在目录栏每行的“⋯”里
 export function NotesMain() {
   const { folders, note, create } = useNotes()
-  const [editor, setEditor] = useState<Ed | null>(null)
-
+  const { notebook } = useUi()
   return (
-    <div className="flex h-full flex-col bg-card">
-      <header className={cn("flex items-center gap-1 px-3", BAR)}>
+    <div className="note-workspace flex h-full min-w-0 flex-col bg-card">
+      {!notebook.writing && <header className={cn("flex items-center gap-1 px-3", BAR)}>
         <ExpandButton />
-        <div className="min-w-0 flex-1 overflow-x-auto">{editor && note && <Toolbar editor={editor} />}</div>
-      </header>
-
-      {/* 只竖向滚：调宽度的把手伸出纸面边缘，横向滚动条会把底栏顶高，和目录栏底线错开 */}
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-        {note ? (
-          <NoteEditor key={note.id} id={note.id} path={folderPath(folders, note.folderId).map((f) => f.name)} onReady={setEditor} />
-        ) : (
-          <Welcome onNew={() => void create()} />
-        )}
-      </div>
+        {note && <NoteTabs/>}
+      </header>}
+      {note ? (
+        <NoteEditor key={note.id} note={note} path={folderPath(folders, note.folderId).map(f => f.name)}/>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto"><Welcome onNew={() => void create()} /></div>
+      )}
     </div>
   )
 }

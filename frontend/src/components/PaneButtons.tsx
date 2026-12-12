@@ -3,8 +3,8 @@ import { useUi } from "@/state/ui"
 import { useMediaQuery, WIDE } from "@/lib/useMediaQuery"
 import { cn } from "@/lib/utils"
 
-// 全站唯一的侧栏动画：约 300ms，先快后慢地停住，像在冰面上滑行
-export const GLIDE = "duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none"
+// 全站唯一的侧栏动画：短距离开合，在减少动效模式下直接切换
+export const GLIDE = "duration-200 ease-[cubic-bezier(0.22,0.75,0.3,1)] motion-reduce:transition-none"
 
 // 所有顶栏统一高度，保证主导航、目录栏、内容区的第一条横线连成一线
 export const BAR = "h-12 shrink-0 border-b"

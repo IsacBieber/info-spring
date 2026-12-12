@@ -72,10 +72,32 @@ function groupOf(ctx: OpContext, proposal: Proposal, open: boolean, fidelity: Re
   }
 }
 
+/** 待定的位置改动从事件取真正的目标，避免只凭提交者的一句话判断。 */
+function positionPreview(ctx: OpContext, first: InnerEvent | undefined): { before: string | null; after: string | null } | null {
+  if (!first) return null;
+  const state = ctx.library.state;
+  const title = (id: unknown) => typeof id === "string" ? (state.records.get(id)?.title ?? id) + " (" + id + ")" : "无上级记录";
+  const data = first.payload;
+  if (first.type === "record_moved") {
+    const record = state.records.get(String(data["record_id"]));
+    if (!record) return null;
+    return { before: title(record.parent), after: title(data["new_parent_id"]) };
+  }
+  if (first.type === "relation_added" && data["type"] === "相关") {
+    return { before: null, after: title(data["from"]) + " ↔ " + title(data["to"]) };
+  }
+  if (first.type === "relation_withdrawn") {
+    const relation = state.relations.get(String(data["relation_id"]));
+    if (relation?.type === "相关") return { before: title(relation.from) + " ↔ " + title(relation.to), after: null };
+  }
+  return null;
+}
+
 function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView {
   const status = statusOf(queue, proposal);
   const first = proposal.events[0];
   const fidelity = fidelityOf(proposal.before, proposal.after, proposal.sentenceMap);
+  const position = isOpen(status) ? positionPreview(ctx, first) : null;
   return {
     proposal_id: proposal.id,
     run_id: proposal.runId,
@@ -95,8 +117,8 @@ function viewOf(ctx: OpContext, queue: Queue, proposal: Proposal): ProposalView 
     lossless: isLosslessRewrite(ctx.library.state, proposal),
     losslessBatch: false,
     autoApplied: queue.decisions.get(proposal.id)?.auto === true,
-    before: proposal.before,
-    after: proposal.after,
+    before: position ? position.before : proposal.before,
+    after: position ? position.after : proposal.after,
     choice: first?.type === "relation_added" && first.payload["type"] === "矛盾" ? { a: String(first.payload["from"] ?? ""), b: String(first.payload["to"] ?? "") } : null,
   };
 }
@@ -279,18 +301,18 @@ export function decide(ctx: OpContext, proposalId: string, decision: "接受" | 
 }
 
 /** 整组接受（G16）：只对位置变动组；组内全部检查通过、没有组外依赖未接受；任何一条不过，整组不动。 */
-export function acceptGroup(ctx: OpContext, group: string): DecideResult {
+export function acceptGroup(ctx: OpContext, group: string, expected?: unknown): DecideResult {
   if (group !== "位置变动") return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "整组接受只对位置变动组开放" })] };
   const views = queue(ctx).filter((view) => view.group === "位置变动" && isOpen(view.status));
   if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有待处理的改动" })] };
-  return acceptViews(ctx, views);
+  return acceptViews(ctx, views, expected);
 }
 
 /**
  * 快速通道（G16 补充）：一批“信息无损”的简介改写（被删的字在正文里还查得到）一次接受。
  * 只接受这批，组里其余改动原样留着逐条看。
  */
-export function acceptLossless(ctx: OpContext, group: string): DecideResult {
+export function acceptLossless(ctx: OpContext, group: string, expected?: unknown): DecideResult {
   const candidates = queue(ctx).filter((view) => view.group === group && view.losslessBatch);
   const ids = new Set(candidates.map((view) => view.proposal_id));
   const decisions = loadQueue(ctx.library.state).decisions;
@@ -299,11 +321,16 @@ export function acceptLossless(ctx: OpContext, group: string): DecideResult {
     view.dependencies.every((dep) => ids.has(dep) || decisions.get(dep)?.decision !== "拒绝" && decisions.has(dep)),
   );
   if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有可整批接受的信息无损改写" })] };
-  return acceptViews(ctx, views);
+  return acceptViews(ctx, views, expected);
 }
 
 /** 一批一起接受：任何一条不过，整批不动。 */
-function acceptViews(ctx: OpContext, views: readonly ProposalView[]): DecideResult {
+function acceptViews(ctx: OpContext, views: readonly ProposalView[], expected?: unknown): DecideResult {
+  // 新网页确认的是预览中的确切列表。旧客户端未附清单时保留已有整组操作。
+  if (expected !== undefined && (!Array.isArray(expected) || expected.length !== views.length ||
+    views.some((view, index) => view.proposal_id !== expected[index]))) {
+    return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", "proposal_ids", { detail: "队列已变化，请重新预览这一批改动" })] };
+  }
   const inGroup = new Set(views.map((view) => view.proposal_id));
   const decisions = loadQueue(ctx.library.state).decisions;
   for (const view of views) {

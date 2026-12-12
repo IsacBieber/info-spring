@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
+import { useData } from "./data"
+import { useNotebook } from "@/lib/notebook"
 import type { PageId } from "@/app/pages"
 
 export type LibraryView = "tree" | "graph"
@@ -18,6 +20,7 @@ type Ui = {
   setLibraryView: (v: LibraryView) => void
   focus: string | null
   setFocus: (id: string | null) => void
+  notebook: ReturnType<typeof useNotebook>
   currentNote: string | undefined
   setCurrentNote: (id: string | undefined) => void
   /** 笔记页选中的文件夹：新建笔记、新建文件夹放到这里；null 是最上级。 */
@@ -39,10 +42,21 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
   const [currentRecord, setCurrentRecord] = useState("")
   const [libraryView, setLibraryView] = useState<LibraryView>("tree")
   const [focus, setFocus] = useState<string | null>(null)
-  const [currentNote, setCurrentNote] = useState<string | undefined>(undefined)
+  const { notes, loaded } = useData()
+  const notebook = useNotebook(notes, loaded)
+  const { current: currentNote, setWriting } = notebook
   const [noteFolder, setNoteFolder] = useState<string | null>(null)
 
+  const currentFolder = notes.find(note => note.id === currentNote)?.folderId
+  useEffect(() => {
+    if (currentFolder !== undefined) setNoteFolder(currentFolder)
+    if (!currentNote && loaded) setWriting(false)
+  }, [currentFolder, currentNote, loaded, setWriting])
+
   const go = (p: PageId, recordId?: string) => {
+    if (page === "review" && p !== page && document.querySelector('[data-review-dirty="true"]') &&
+      !window.confirm("有尚未提交的修改或意见，放弃后离开评审吗？")) return
+    if (p !== "notes") setWriting(false)
     setPage(p)
     setDrawerOpen(false)
     if (recordId) {
@@ -71,9 +85,10 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
     setLibraryView,
     focus,
     setFocus,
+    notebook,
     currentNote,
     setCurrentNote: (id) => {
-      setCurrentNote(id)
+      notebook.select(id)
       setDrawerOpen(false)
     },
     noteFolder,
