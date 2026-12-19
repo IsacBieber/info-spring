@@ -8,7 +8,7 @@
 import type { EventOf, TypedEvent } from "../../../shared/schema/event-schemas";
 import type { StoredEvent } from "../../../shared/schema/events";
 import { findQuote } from "../../../shared/text";
-import { DIRECTIONS, effectsForCell, matrixRowForEvent, type Direction } from "./matrix";
+import { DIRECTIONS, effectsForCell, matrixRowForEvent } from "./matrix";
 import { updateEvidence } from "./evidence";
 import { indexedForm, reindex, type IndexedForm, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
 
@@ -70,6 +70,25 @@ function reindexCites(state: LibraryState, record: RecordState, before: Readonly
   }
 }
 
+/** 普通修订不改出处。复用已匹配的位置，但仍按结论顺序移到末尾，与旧快照顺序一致。 */
+function refreshCiteOrder(state: LibraryState, record: RecordState): void {
+  if (!record.valid) return;
+  for (const { cite, kp_id } of record.keyPoints) {
+    if (!cite) continue;
+    const key = `${record.id}:${kp_id}`;
+    const range = state.quoteRanges.get(key);
+    if (range?.record_id !== record.id || range.source_id !== cite.source_id) {
+      // 旧数据可能有未匹配的引文，按原路径重新检查。
+      reindexCites(state, record, citedSources(record));
+      return;
+    }
+    state.quoteRanges.delete(key);
+    state.quoteRanges.set(key, range);
+    state.rangesBySource.delete(cite.source_id, key);
+    state.rangesBySource.add(cite.source_id, key);
+  }
+}
+
 function setBasis(state: LibraryState, record: RecordState, basis: RecordState["basis"]): void {
   for (const ref of record.basis ?? []) state.basisOf.delete(ref.record_id, record.id);
   record.basis = basis;
@@ -99,13 +118,6 @@ function contradictionPartners(state: LibraryState, recordId: string): string[] 
     const relation = state.relations.get(relationId);
     if (relation === undefined) return [];
     return [relation.from === recordId ? relation.to : relation.from];
-  });
-}
-
-function supportTargets(state: LibraryState, recordId: string): string[] {
-  return [...state.supportOut.get(recordId)].flatMap((relationId) => {
-    const to = state.relations.get(relationId)?.to;
-    return to === undefined ? [] : [to];
   });
 }
 
@@ -238,36 +250,52 @@ function markReviewTodo(state: LibraryState, event: TypedEvent, centers: readonl
   const raw = { type: event.type, payload: event.payload } as unknown as StoredEvent;
   const row = matrixRowForEvent(raw);
   if (row === null) return;
-  const targets = new Set<string>();
+  // 同一事件反复标记同一条记录结果相同，直接遍历反向索引，不分配中间数组和去重集合。
+  const mark = (id: string): void => {
+    const record = state.records.get(id);
+    if (record?.valid === true && record.lastChecked < event.seq) record.lastChecked = event.seq;
+  };
   for (const direction of DIRECTIONS) {
     if (!effectsForCell(row, direction, raw, withdrawn?.type ?? null).includes("查")) continue;
-    for (const id of directionRecords(state, event, direction, centers, withdrawn)) targets.add(id);
-  }
-  for (const id of targets) {
-    const record = state.records.get(id);
-    if (record?.valid === true) record.lastChecked = event.seq;
-  }
-}
-
-function directionRecords(state: LibraryState, event: TypedEvent, direction: Direction, centers: readonly string[], withdrawn: Relation | null): string[] {
-  switch (direction) {
-    case "被支持者":
-      if (withdrawn !== null) return withdrawn.type === "支持" ? [withdrawn.to] : [];
-      return centers.flatMap((id) => supportTargets(state, id));
-    case "矛盾方":
-      return centers.flatMap((id) => contradictionPartners(state, id));
-    case "引用者":
-      if (event.type === "source_captured") return event.payload.previous_source_id === null ? [] : [...state.citers.get(event.payload.previous_source_id)];
-      return centers.flatMap((id) => [...state.basisOf.get(id)]);
-    case "自身":
-      return [...centers];
-    case "父":
-      return centers.flatMap((id) => {
-        const parent = state.records.get(id)?.parent;
-        return parent === null || parent === undefined ? [] : [parent];
-      });
-    case "子":
-      return centers.flatMap((id) => [...state.children.get(id)]);
+    if (direction === "被支持者" && withdrawn !== null) {
+      if (withdrawn.type === "支持") mark(withdrawn.to);
+      continue;
+    }
+    if (direction === "引用者" && event.type === "source_captured") {
+      const previous = event.payload.previous_source_id;
+      if (previous !== null) for (const id of state.citers.get(previous)) mark(id);
+      continue;
+    }
+    for (const id of centers) {
+      switch (direction) {
+        case "被支持者":
+          for (const key of state.supportOut.get(id)) {
+            const relation = state.relations.get(key);
+            if (relation) mark(relation.to);
+          }
+          break;
+        case "矛盾方":
+          for (const key of state.contradictionsOf.get(id)) {
+            const relation = state.relations.get(key);
+            if (relation) mark(relation.from === id ? relation.to : relation.from);
+          }
+          break;
+        case "引用者":
+          for (const ref of state.basisOf.get(id)) mark(ref);
+          break;
+        case "自身":
+          mark(id);
+          break;
+        case "父": {
+          const parent = state.records.get(id)?.parent;
+          if (parent != null) mark(parent);
+          break;
+        }
+        case "子":
+          for (const child of state.children.get(id)) mark(child);
+          break;
+      }
+    }
   }
 }
 
@@ -298,8 +326,28 @@ function noteChanges(state: LibraryState, event: TypedEvent, centers: readonly s
   for (const id of changed) state.review.watch.get(id)?.push({ seq: event.seq, via: event.via, position });
 }
 
+/**
+ * 连续修订不会改变支持、矛盾、根依据和有效性。重放时每条被修订的记录只需用最后一次序号
+ * 标记周边记录。多条记录指向同一处时取最大序号；遇到其他事件之前必须结清。
+ * 版本、作者、引用区间、评审监视和依据等其余变化仍逐条执行。
+ */
+export class RevisionChecks {
+  private readonly latest = new Map<string, EventOf<"content_revised">>();
+
+  defer(event: EventOf<"content_revised">): void {
+    this.latest.set(event.payload.record_id, event);
+  }
+
+  flush(state: LibraryState): void {
+    if (this.latest.size === 0) return;
+    for (const [id, event] of this.latest) markReviewTodo(state, event, [id], null);
+    this.latest.clear();
+  }
+}
+
 /** 套用一条事件。事件必须是合法的（检查在写入前做过）；不合法就抛错，调用方按“库坏了”处理。 */
-export function apply(state: LibraryState, event: TypedEvent): void {
+export function apply(state: LibraryState, event: TypedEvent, checks?: RevisionChecks): void {
+  if (checks && event.type !== "content_revised") checks.flush(state);
   const seq = event.seq;
   let centers: string[] = [];
   let withdrawn: Relation | null = null;
@@ -319,7 +367,9 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       break;
     case "content_revised": {
       const record = must(state, event.payload.record_id);
-      const before = citedSources(record);
+      // 标题、用途、正文不改变关键结论的出处，原文不可变，无需重搜引文区间。
+      const { aspect } = event.payload;
+      const before = aspect === "title" || aspect === "purpose" || aspect === "detail" ? null : citedSources(record);
       const text = textBefore(state, record);
       revise(record, event.payload.aspect, event.payload.value ?? null, event.actor);
       textAfter(state, record, text);
@@ -329,9 +379,12 @@ export function apply(state: LibraryState, event: TypedEvent): void {
       record.contentVia = event.via;
       record.checked = event.via !== null; // E4：评审接受的复核改动算已查
       record.lastSeq = seq;
-      reindexCites(state, record, before);
+      if (before === null) refreshCiteOrder(state, record);
+      else reindexCites(state, record, before);
       centers = [record.id];
-      evidenceChanged.add(record.id);
+      // 修订只会使旧判断失效，不改支持边、有效性或矛盾数。原本没有依据的记录
+      // 不会凭这次修订获得依据，也没有依赖它的依据子树。
+      if (record.evidence) evidenceChanged.add(record.id);
       break;
     }
     case "record_moved": {
@@ -500,7 +553,8 @@ export function apply(state: LibraryState, event: TypedEvent): void {
   noteChanges(state, event, centers, withdrawn);
   for (const id of recount) recountContradictions(state, id);
   for (const id of recount) evidenceChanged.add(id);
-  markReviewTodo(state, event, centers, withdrawn);
+  if (checks && event.type === "content_revised") checks.defer(event);
+  else markReviewTodo(state, event, centers, withdrawn);
   if (evidenceChanged.size > 0) updateEvidence(state, evidenceChanged);
   state.seq = seq;
 }

@@ -5,7 +5,7 @@
  * 另建几个反向索引，让“X 的父、子、被支持者、矛盾方、引用者”都能直接取到（变化矩阵的六个方向）。
  */
 import type { EventOf } from "../../../shared/schema/event-schemas";
-import { bigrams, explainedAbbreviations, normalizeText } from "../../../shared/text";
+import { bigrams, explainedAbbreviations, forEachBigram, normalizeText } from "../../../shared/text";
 
 export interface Cite {
   readonly source_id: string;
@@ -152,9 +152,20 @@ export class GramIndex {
   idOf(ordinal: number): string {
     return this.ids[ordinal] ?? "";
   }
-  add(gram: string, id: string): void {
+  private ordinalFor(id: string): number {
     let ordinal = this.ordinals.get(id);
     if (ordinal === undefined) this.ordinals.set(id, (ordinal = this.ids.push(id) - 1));
+    return ordinal;
+  }
+  add(gram: string, id: string): void {
+    this.addOrdinal(gram, this.ordinalFor(id));
+  }
+  /** 恢复时直接写倒排集合，由集合去重。空记录和增量路径一样不占序号。 */
+  addText(id: string, text: string): void {
+    let ordinal: number | undefined;
+    forEachBigram(text, gram => this.addOrdinal(gram, ordinal ??= this.ordinalFor(id)));
+  }
+  private addOrdinal(gram: string, ordinal: number): void {
     let set = this.postings.get(gram);
     if (set === undefined) this.postings.set(gram, (set = new Set()));
     set.add(ordinal);
@@ -305,12 +316,13 @@ export function isUsable(record: RecordState | undefined): boolean {
 
 /** 子记录，按加入父节点的先后（P4）。 */
 export function childrenOf(state: LibraryState, recordId: string): RecordState[] {
-  return [...state.children.get(recordId)]
-    .flatMap((id) => {
-      const record = state.records.get(id);
-      return record === undefined ? [] : [record];
-    })
-    .sort((left, right) => left.positionSeq - right.positionSeq || (left.id < right.id ? -1 : 1));
+  const children: RecordState[] = [];
+  for (const id of state.children.get(recordId)) {
+    const record = state.records.get(id);
+    if (record !== undefined) children.push(record);
+  }
+  if (children.length > 1) children.sort((left, right) => left.positionSeq - right.positionSeq || (left.id < right.id ? -1 : 1));
+  return children;
 }
 
 /** 一条记录的全部正文文字（检索、C13 用）。 */
@@ -348,7 +360,13 @@ export function reindex(state: LibraryState, id: string, before: IndexedForm, af
 
 /** 一次建好全部文字索引（批量重放、快照恢复之后）。调用时这三个索引应是空的。 */
 export function buildTextIndexes(state: LibraryState): void {
-  const empty = indexedForm(undefined);
-  for (const record of state.records.values()) reindex(state, record.id, empty, indexedForm(record));
+  for (const record of state.records.values()) {
+    const text = recordText(record);
+    if (record.valid) {
+      state.titles.add(normalizeText(record.title), record.id);
+      for (const abbreviation of explainedAbbreviations(text)) state.abbreviations.add(abbreviation, record.id);
+    }
+    state.search.addText(record.id, text);
+  }
   state.textIndexed = true;
 }

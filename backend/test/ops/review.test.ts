@@ -906,3 +906,70 @@ describe("T-59b 风险分层自动生效与撤回", () => {
     }
   });
 });
+
+describe("复核批处理与跨轮时间线", () => {
+  const move = (target: string, parent: string): ProposalInput => ({
+    op: { op: "move", target, parent }, summary: "调整位置", reason: "按课题归类", cites: [{ source: "s1", quote: "今天天气不错" }],
+  });
+
+  test("同批先接受被依赖项，后一项读到其决定且允许其带来的位置变化", () => {
+    const { store, cleanup } = setup();
+    try {
+      const run = runReview(store);
+      const first = propose(store, run, [move("A1", "B")], ["A1", "B"]).proposals[0]!;
+      const second = propose(store, run, [{ ...move("A1", "C"), overlap: { mode: "继续", pending_id: first } }], ["A1", "C"]).proposals[0]!;
+      expect(queue(asUser(store)).map(v => v.status)).toEqual(["待处理", "需先接受依赖"]);
+      expect(acceptGroup(asUser(store), "位置变动", [first, second]).ok).toBe(true);
+      expect(store.state.records.get("A1")?.parent).toBe("C");
+      expect(queue(asUser(store)).map(v => v.status)).toEqual(["已接受", "已接受"]);
+      expect(store.verify().ok).toBe(true);
+    } finally { cleanup(); }
+  });
+
+  test("第二次移动因前一次移动而成环时，整组决定、记录、事件一起回滚", () => {
+    const { store, cleanup } = setup();
+    try {
+      const run = runReview(store);
+      expect(propose(store, run, [move("C", "B")], ["C", "B"]).ok).toBe(true);
+      expect(propose(store, run, [move("B", "C")], ["B", "C"]).ok).toBe(true);
+      const before = store.eventCount();
+      const user = asUser(store);
+      expect(acceptGroup(user, "位置变动").errors[0]?.code).toBe("GROUP_NOT_CLEAN");
+      expect(store.eventCount()).toBe(before);
+      expect(store.state.records.get("C")?.parent).toBe("R");
+      expect(queue(user).map(v => v.status)).toEqual(["待处理", "待处理"]);
+      expect(store.verify().ok).toBe(true);
+    } finally { cleanup(); }
+  });
+
+  test("同范围不同目标、不同子树和暂停状态分别计数，修改后重新计算", () => {
+    const { store, cleanup } = setup();
+    try {
+      const agent = asAgent(store, REVIEWER);
+      const check = () => {
+        for (const row of timeline(asUser(store))) {
+          const live = status(agent, row.run_id);
+          expect(row).toMatchObject({
+            total: live.total, checked: live.checked, finished: live.finished,
+            goals: live.goals.map(({ goal, checked, total }) => ({ goal, checked, total })),
+          });
+        }
+      };
+      const first = start(agent, ["A"], ["可信", "好找"]).run!.run_id;
+      expect(pause(agent, first).ok).toBe(true);
+      const second = start(agent, ["B"], ["好读成体系"]).run!.run_id;
+      expect(pause(agent, second).ok).toBe(true);
+      const third = start(agent, ["A"], ["好读成体系"]).run!.run_id;
+      expect(submit(agent, { run_id: third, tokens: [tokenFor(store, ["A"])], seen: ["A"] }).ok).toBe(true);
+      expect(timeline(asUser(store))[0]?.checked).toBe(1);
+      check();
+      store.appendEvents([{ type: "content_revised", actor: AUTHOR, at: AT, payload: { record_id: "A1", aspect: "detail", value: "新进度" } }]);
+      expect(timeline(asUser(store))[0]?.checked).toBe(0);
+      const seq = store.state.seq;
+      expect(pause(agent, third).ok).toBe(true);
+      expect(store.state.seq).toBe(seq);
+      expect(timeline(asUser(store)).map(row => row.finished)).toEqual([true, true, true]);
+      check();
+    } finally { cleanup(); }
+  });
+});

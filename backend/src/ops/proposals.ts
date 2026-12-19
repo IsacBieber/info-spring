@@ -145,21 +145,31 @@ export interface Queue {
   /** 只供本次读取的索引；下次读取从当前事件重新构造。 */
   readonly dependencies: ReadonlyMap<string, readonly string[]>;
   readonly replaced: ReadonlySet<string>;
+  /** 仅在单次批量接受中使用，此时只有决定会追加，不会新增建议或撤回。 */
+  syncNewDecisions(): void;
 }
 
 export function loadQueue(state: LibraryState): Queue {
   const proposals = [...state.review.proposals.values()].map(toProposal).sort((left, right) => left.seq - right.seq);
-  const allDecisions = state.review.decisions.map((event) => ({
-    id: event.id,
-    proposalId: event.payload.proposal_id,
-    decision: event.payload.decision,
-    seq: event.seq,
-    comment: event.payload.comment ?? null,
-    auto: event.payload.auto === true,
-    undone: state.review.undone.has(event.id),
-  }));
+  const allDecisions: Decision[] = [];
   const decisions = new Map<string, Decision>();
-  for (const decision of allDecisions) if (!decision.undone) decisions.set(decision.proposalId, decision);
+  const syncNewDecisions = (): void => {
+    while (allDecisions.length < state.review.decisions.length) {
+      const event = state.review.decisions[allDecisions.length]!;
+      const decision = {
+        id: event.id,
+        proposalId: event.payload.proposal_id,
+        decision: event.payload.decision,
+        seq: event.seq,
+        comment: event.payload.comment ?? null,
+        auto: event.payload.auto === true,
+        undone: state.review.undone.has(event.id),
+      };
+      allDecisions.push(decision);
+      if (!decision.undone) decisions.set(decision.proposalId, decision);
+    }
+  };
+  syncNewDecisions();
   const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
   const creators = new Map<string, string[]>();
   const dependencies = new Map<string, string[]>();
@@ -187,7 +197,7 @@ export function loadQueue(state: LibraryState): Queue {
       }
     }
   }
-  return { state, proposals, byId, decisions, allDecisions, dependencies, replaced };
+  return { state, proposals, byId, decisions, allDecisions, dependencies, replaced, syncNewDecisions };
 }
 
 /** G8：依赖由程序推出——基于某处改动继续，或引用了某处更早改动新建的记录。依赖只指向更早的改动，必定无环。 */

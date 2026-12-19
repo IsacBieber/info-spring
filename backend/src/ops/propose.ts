@@ -95,8 +95,25 @@ export function submitProposals(input: {
   const warnings = checks.warnings.map((item) => rename(item, ""));
 
   const queue = loadQueue(state);
-  const open = queue.proposals.filter((proposal) => isOpen(statusOf(queue, proposal)));
-  const rejected = queue.proposals.filter((proposal) => statusOf(queue, proposal) === "已拒绝");
+  // G6、G7、G9 只与提交前的队列比较。同一批中的重叠仍用 batchAspects 单独检查。
+  const openIds = new Set<string>();
+  const openFingerprints = new Set<string>();
+  const pendingByAspect = new Map<string, string[]>();
+  const rejected = new Map<string, string>();
+  for (const proposal of queue.proposals) {
+    const status = statusOf(queue, proposal);
+    if (isOpen(status)) {
+      openIds.add(proposal.id);
+      openFingerprints.add(proposal.fingerprint);
+      const type = proposal.events[0]?.type ?? "";
+      const aspect = proposal.target + "\u0000" + (type === "content_revised" ? proposal.aspect : type);
+      const pending = pendingByAspect.get(aspect) ?? [];
+      pending.push(proposal.id);
+      pendingByAspect.set(aspect, pending);
+    } else if (status === "已拒绝" && !rejected.has(proposal.fingerprint)) {
+      rejected.set(proposal.fingerprint, proposal.id);
+    }
+  }
   const errors: ErrorDetail[] = [];
   const events: NewEvent[] = [];
   const ids: string[] = [];
@@ -146,27 +163,26 @@ export function submitProposals(input: {
 
     // G7：拒绝过的同样改法不再提；G6：队列里已有同样的待处理改动，直接丢弃
     const fingerprint = proposalFingerprint(target, inner);
-    const rejectedBefore = rejected.find((other) => other.fingerprint === fingerprint);
+    const rejectedBefore = rejected.get(fingerprint);
     if (rejectedBefore !== undefined) {
-      errors.push(errorDetail("REJECTED_BEFORE", at, { proposal: rejectedBefore.id, comment: queue.decisions.get(rejectedBefore.id)?.comment ?? null }));
+      errors.push(errorDetail("REJECTED_BEFORE", at, { proposal: rejectedBefore, comment: queue.decisions.get(rejectedBefore)?.comment ?? null }));
       return;
     }
-    if (open.some((other) => other.fingerprint === fingerprint)) {
+    if (openFingerprints.has(fingerprint)) {
       warnings.push({ code: "DUPLICATE_DROPPED", at, reason: "队列里已有同样的待处理改动，这处没有重复收", next: null });
       return;
     }
 
     // G9：和一条待处理改动改同一处，要说明是基于它继续还是取代它
     const aspect = `${target}\u0000${inner.type === "content_revised" ? `content:${String(inner.payload["aspect"] ?? "")}` : inner.type}`;
-    const sameAspect = (other: (typeof open)[number]): boolean => `${other.target}\u0000${other.events[0]?.type === "content_revised" ? other.aspect : other.events[0]?.type ?? ""}` === aspect;
-    const overlapping = open.filter(sameAspect);
+    const overlapping = pendingByAspect.get(aspect) ?? [];
     if (batchAspects.has(aspect)) errors.push(errorDetail("PENDING_OVERLAP", at, { detail: `和同一批的 proposals[${batchAspects.get(aspect)}] 改同一处` }));
     batchAspects.set(aspect, index);
     if (overlapping.length > 0) {
-      if (proposal.overlap === undefined || !overlapping.some((other) => other.id === proposal.overlap?.pending_id)) {
-        errors.push(errorDetail("PENDING_OVERLAP", at, { pending: overlapping.map((other) => other.id) }));
+      if (proposal.overlap === undefined || !overlapping.includes(proposal.overlap.pending_id)) {
+        errors.push(errorDetail("PENDING_OVERLAP", at, { pending: overlapping }));
       }
-    } else if (proposal.overlap !== undefined && !open.some((other) => other.id === proposal.overlap?.pending_id)) {
+    } else if (proposal.overlap !== undefined && !openIds.has(proposal.overlap.pending_id)) {
       errors.push(errorDetail("PENDING_OVERLAP", `${at}.overlap`, { detail: "声明的待处理改动不存在或已处理" }));
     }
 

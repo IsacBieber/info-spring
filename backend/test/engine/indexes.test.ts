@@ -4,7 +4,7 @@ import { parseEvent } from "../../../shared/schema/event-schemas";
 import { bigrams, explainedAbbreviations, normalizeText } from "../../../shared/text";
 import { apply } from "../../src/engine/apply";
 import { restoreState, serializeState } from "../../src/engine/snapshot";
-import { buildTextIndexes, createState, Index, recordText, type LibraryState } from "../../src/engine/state";
+import { buildTextIndexes, createState, GramIndex, Index, recordText, type LibraryState } from "../../src/engine/state";
 import { asStoredEvents } from "../support/scenario";
 import { generate } from "../support/generator";
 import { openTempStore } from "../support/helpers";
@@ -119,4 +119,19 @@ describe("引擎的反向索引", () => {
       expect(actualIndexes(deferred)).toEqual(expectedIndexes(deferred));
     }
   });
+});
+
+test("流式二元组与原定义一致，恢复时按记录去重，空串不占序号", () => {
+  const index = new GramIndex();
+  const texts = ["", " \n\t", "一", "😀", "字 字　字 字", "小🍎和 \n 大🍎", "e\u0301 A\u00a0B", "😀😀😀", "甲\ufeff乙\r\n丁"];
+  const expected = new Index();
+  for (const [i, text] of texts.entries()) {
+    const chars = Array.from(normalizeText(text)).filter(c => c.trim().length > 0);
+    const old = new Set(chars.length < 2 ? chars : chars.slice(1).map((c, j) => chars[j]! + c));
+    expect([...bigrams(text)]).toEqual([...old]);
+    index.addText(String(i), text);
+    for (const gram of old) expected.add(gram, String(i));
+  }
+  expect(index.entries()).toEqual(expected.entries());
+  expect(index.size).toBe(texts.length - 2);
 });

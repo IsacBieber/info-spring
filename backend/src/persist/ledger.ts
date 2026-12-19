@@ -299,6 +299,10 @@ export class Ledger {
     return this.db.query("SELECT * FROM review_runs WHERE run_id = ?").get(runId) as RunRow | null;
   }
 
+  reviewRuns(): RunRow[] {
+    return this.db.query("SELECT * FROM review_runs").all() as RunRow[];
+  }
+
   activeRun(): RunRow | null {
     return this.db.query("SELECT * FROM review_runs WHERE finished_seq IS NULL ORDER BY started_seq DESC LIMIT 1").get() as RunRow | null;
   }

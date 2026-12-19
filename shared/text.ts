@@ -704,11 +704,24 @@ export function explainedAbbreviations(text: string): string[] {
 
 /** 检索用：规范化后的字符二元组集合（R11、P1）。只有一个字时用这个字本身。 */
 export function bigrams(text: string): Set<string> {
-  const chars = Array.from(normalizeText(text)).filter((char) => char.trim().length > 0);
   const grams = new Set<string>();
-  for (let index = 0; index + 1 < chars.length; index += 1) grams.add(`${chars[index] ?? ""}${chars[index + 1] ?? ""}`);
-  if (grams.size === 0) for (const char of chars) grams.add(char);
+  forEachBigram(text, gram => grams.add(gram));
   return grams;
+}
+
+/** 按码点枚举，可重复。规范化只折叠空白，最终会被剔除，直接跳过即可。 */
+export function forEachBigram(text: string, emit: (gram: string) => void): void {
+  let previous = "";
+  let emitted = false;
+  for (const char of text) {
+    if (!char.trim()) continue;
+    if (previous) {
+      emit(previous + char);
+      emitted = true;
+    }
+    previous = char;
+  }
+  if (!emitted && previous) emit(previous);
 }
 
 // ---------------------------------------------------------------------------

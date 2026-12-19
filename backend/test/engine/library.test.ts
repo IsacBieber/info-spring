@@ -104,6 +104,29 @@ describe("T-11 写入原子", () => {
 });
 
 describe("T-12 / T-13 重放、快照与自检", () => {
+  test("连续修订命中同一条记录取最大序号，关系变化前结清，重放结束也不漏标", () => {
+    withLibrary((library) => {
+      const actor = "agent:test", at = "2026-10-26T02:10:00Z";
+      const revise = (id: string): NewEvent => ({
+        type: "content_revised", actor, at, payload: { record_id: id, aspect: "detail", value: "修订正文" },
+      });
+      const support = (from: string, to: string): NewEvent => ({
+        type: "relation_added", actor, at, payload: { relation_id: from + to, type: "支持", from, to, reason: "对照" },
+      });
+      library.appendEvents([...baseScenario(), support("r2", "r1"), support("r3", "r1")]);
+      library.snapshot();
+      const seqs = library.appendEvents([revise("r2"), revise("r3"), revise("r2")]);
+      expect(library.state.records.get("r1")?.lastChecked).toBe(seqs[2]);
+      expect(library.verify().ok).toBe(true);
+      library.appendEvents([support("r2", "r3"), revise("r3")]);
+      expect(library.state.records.get("r3")?.lastChecked).toBe(0);
+      const expected = library.digest();
+      library.reload();
+      expect(library.digest()).toEqual(expected);
+      expect(library.verify().ok).toBe(true);
+    });
+  });
+
   test("快照后还有事件：恢复最新文字索引，之后写入和失败回滚仍保持一致", () => {
     const { path, cleanup } = tempDir();
     const first = Library.open(path, { snapshotEvery: Number.MAX_SAFE_INTEGER });

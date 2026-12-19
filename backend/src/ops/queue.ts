@@ -13,7 +13,7 @@ import { actorName, type OpContext } from "./context";
 import { fidelityOf, involvesUser, plannedFromEvent, recheck } from "./propose";
 import { dependenciesOf, isOpen, loadQueue, statusOf, type InnerEvent, type Proposal, type ProposalStatus, type Queue } from "./proposals";
 import { isPureDetailFormatting, isLosslessRewrite, isSafeLosslessRewrite } from "./lossless";
-import { status as runStatus } from "./review";
+import { runSummaries } from "./review";
 import { writeKeys } from "./rwkeys";
 
 export type { ProposalStatus } from "./proposals";
@@ -128,7 +128,12 @@ function ordered(views: readonly ProposalView[]): ProposalView[] {
   const byId = new Map(views.map((view) => [view.proposal_id, view]));
   const indegree = new Map(views.map((view) => [view.proposal_id, view.dependencies.filter((dep) => byId.has(dep)).length]));
   const dependents = new Map<string, string[]>();
-  for (const view of views) for (const dep of view.dependencies) if (byId.has(dep)) dependents.set(dep, [...(dependents.get(dep) ?? []), view.proposal_id]);
+  for (const view of views) for (const dep of view.dependencies) {
+    if (!byId.has(dep)) continue;
+    const list = dependents.get(dep) ?? [];
+    list.push(view.proposal_id);
+    dependents.set(dep, list);
+  }
   const ready = views.filter((view) => indegree.get(view.proposal_id) === 0);
   // 倒序存放，最优先的从末尾取；只有新依赖就绪时才重排。
   const sortReady = (): void => { ready.sort((left, right) => GROUP_PRIORITY[right.group] - GROUP_PRIORITY[left.group] || right.seq - left.seq); };
@@ -251,7 +256,11 @@ function lastDecisionId(ctx: OpContext): string {
 
 /** 决定：接受 / 拒绝 / 修改后接受 / 矛盾项（G12–G17）。 */
 export function decide(ctx: OpContext, proposalId: string, decision: "接受" | "拒绝" | "修改后接受" | "二选一", options: DecideOptions = {}): DecideResult {
-  const loaded = loadQueue(ctx.library.state);
+  return decideLoaded(ctx, loadQueue(ctx.library.state), proposalId, decision, options);
+}
+
+// 组内共享不变的建议与依赖。每条仍按当前决定、watch 和最新记录重新判定、执行规则。
+function decideLoaded(ctx: OpContext, loaded: Queue, proposalId: string, decision: "接受" | "拒绝" | "修改后接受" | "二选一", options: DecideOptions): DecideResult {
   const proposal = loaded.byId.get(proposalId);
   if (proposal === undefined) return { ok: false, errors: [errorDetail("NOT_FOUND", proposalId)] };
   const current = statusOf(loaded, proposal);
@@ -303,9 +312,10 @@ export function decide(ctx: OpContext, proposalId: string, decision: "接受" | 
 /** 整组接受（G16）：只对位置变动组；组内全部检查通过、没有组外依赖未接受；任何一条不过，整组不动。 */
 export function acceptGroup(ctx: OpContext, group: string, expected?: unknown): DecideResult {
   if (group !== "位置变动") return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "整组接受只对位置变动组开放" })] };
-  const views = queue(ctx).filter((view) => view.group === "位置变动" && isOpen(view.status));
+  const loaded = loadQueue(ctx.library.state);
+  const views = queue(ctx, loaded).filter((view) => view.group === "位置变动" && isOpen(view.status));
   if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有待处理的改动" })] };
-  return acceptViews(ctx, views, expected);
+  return acceptViews(ctx, loaded, views, expected);
 }
 
 /**
@@ -313,26 +323,27 @@ export function acceptGroup(ctx: OpContext, group: string, expected?: unknown): 
  * 只接受这批，组里其余改动原样留着逐条看。
  */
 export function acceptLossless(ctx: OpContext, group: string, expected?: unknown): DecideResult {
-  const candidates = queue(ctx).filter((view) => view.group === group && view.losslessBatch);
+  const loaded = loadQueue(ctx.library.state);
+  const candidates = queue(ctx, loaded).filter((view) => view.group === group && view.losslessBatch);
   const ids = new Set(candidates.map((view) => view.proposal_id));
-  const decisions = loadQueue(ctx.library.state).decisions;
+  const decisions = loaded.decisions;
   // 依赖没接受（也不在本批里）的先留给你，不拖累整批
   const views = candidates.filter((view) =>
     view.dependencies.every((dep) => ids.has(dep) || decisions.get(dep)?.decision !== "拒绝" && decisions.has(dep)),
   );
   if (views.length === 0) return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", group, { detail: "这一组没有可整批接受的信息无损改写" })] };
-  return acceptViews(ctx, views, expected);
+  return acceptViews(ctx, loaded, views, expected);
 }
 
 /** 一批一起接受：任何一条不过，整批不动。 */
-function acceptViews(ctx: OpContext, views: readonly ProposalView[], expected?: unknown): DecideResult {
+function acceptViews(ctx: OpContext, loaded: Queue, views: readonly ProposalView[], expected?: unknown): DecideResult {
   // 新网页确认的是预览中的确切列表。旧客户端未附清单时保留已有整组操作。
   if (expected !== undefined && (!Array.isArray(expected) || expected.length !== views.length ||
     views.some((view, index) => view.proposal_id !== expected[index]))) {
     return { ok: false, errors: [errorDetail("GROUP_NOT_CLEAN", "proposal_ids", { detail: "队列已变化，请重新预览这一批改动" })] };
   }
   const inGroup = new Set(views.map((view) => view.proposal_id));
-  const decisions = loadQueue(ctx.library.state).decisions;
+  const decisions = loaded.decisions;
   for (const view of views) {
     for (const dep of view.dependencies) {
       const accepted = decisions.has(dep) && decisions.get(dep)?.decision !== "拒绝";
@@ -344,11 +355,12 @@ function acceptViews(ctx: OpContext, views: readonly ProposalView[], expected?: 
   try {
     ctx.library.atomically(() => {
       for (const view of views) {
-        const result = decide(ctx, view.proposal_id, "接受");
+        const result = decideLoaded(ctx, loaded, view.proposal_id, "接受", {});
         if (!result.ok) {
           failure = [errorDetail("GROUP_NOT_CLEAN", view.proposal_id, { detail: "这一条没通过检查", errors: result.errors })];
           throw new Error("GROUP_NOT_CLEAN");
         }
+        loaded.syncNewDecisions();
         seqs.push(...(result.events ?? []));
       }
     });
@@ -377,13 +389,18 @@ function isPositionLowRisk(ctx: OpContext, proposal: Proposal): boolean {
  */
 export function autoApplyProposals(ctx: OpContext, proposalIds: readonly string[]): string[] {
   const applied: string[] = [];
+  const loaded = loadQueue(ctx.library.state);
+  const byTarget = new Map<string, Proposal[]>();
+  for (const proposal of loaded.proposals) {
+    const items = byTarget.get(proposal.target) ?? [];
+    items.push(proposal);
+    byTarget.set(proposal.target, items);
+  }
   for (const proposalId of proposalIds) {
-    const loaded = loadQueue(ctx.library.state);
     const proposal = loaded.byId.get(proposalId);
     if (proposal === undefined || proposal.goal === "可信") continue;
     if (statusOf(loaded, proposal) !== "待处理") continue;
-    const openOnTarget = loaded.proposals.filter((item) => item.target === proposal.target && isOpen(statusOf(loaded, item))).length;
-    if (openOnTarget !== 1) continue;
+    if (byTarget.get(proposal.target)?.some(item => item !== proposal && isOpen(statusOf(loaded, item)))) continue;
     const first = proposal.events[0];
     if (first === undefined || first.type === "decision_marked" || first.type === "decision_unmarked") continue;
     if (ctx.library.state.records.get(proposal.target)?.marked === true) continue;
@@ -402,7 +419,10 @@ export function autoApplyProposals(ctx: OpContext, proposalIds: readonly string[
       payload: { proposal_id: proposal.id, decision: "接受", auto: true },
     };
     const written = appendChecked(ctx, proposal.events, proposal.submitter, proposal.id, decided);
-    if (written.ok) applied.push(proposal.id);
+    if (written.ok) {
+      loaded.syncNewDecisions();
+      applied.push(proposal.id);
+    }
   }
   return applied;
 }
@@ -522,23 +542,31 @@ export interface TimelineRow {
 /** 复核时间线（R13）：每次复核一行，新的在上。 */
 export function timeline(ctx: OpContext, loaded = loadQueue(ctx.library.state), views = queue(ctx, loaded)): TimelineRow[] {
   const rows: TimelineRow[] = [];
+  const summaries = runSummaries(ctx);
+  const latest = new Map<string, string>();
+  for (const proposal of loaded.proposals) latest.set(proposal.runId, proposal.at);
+  const counts = new Map<string, { proposals: number; pending: number; auto_applied: number }>();
+  for (const view of views) {
+    const row = counts.get(view.run_id) ?? { proposals: 0, pending: 0, auto_applied: 0 };
+    row.proposals++;
+    if (isOpen(view.status)) row.pending++;
+    if (view.autoApplied && view.status === "已接受") row.auto_applied++;
+    counts.set(view.run_id, row);
+  }
   for (const run of ctx.library.state.review.runs.values()) {
     const runId = run.payload.run_id;
-    const current = runStatus(ctx, runId);
-    const runViews = views.filter((view) => view.run_id === runId);
-    const lastProposal = loaded.proposals.filter((proposal) => proposal.runId === runId).at(-1);
+    const current = summaries.get(runId);
+    const goals = current?.goals ?? [];
     rows.push({
       run_id: runId,
       started_at: run.at,
       started_seq: run.seq,
-      finished: current.finished,
-      checked: current.checked,
-      total: current.total,
-      last_activity: lastProposal?.at ?? run.at,
-      proposals: runViews.length,
-      pending: runViews.filter((view) => isOpen(view.status)).length,
-      auto_applied: runViews.filter((view) => view.autoApplied && view.status === "已接受").length,
-      goals: current.goals.map((item) => ({ goal: item.goal, checked: item.checked, total: item.total })),
+      finished: current?.finished ?? false,
+      checked: goals.reduce((n, item) => n + item.checked, 0),
+      total: goals.reduce((n, item) => n + item.total, 0),
+      last_activity: latest.get(runId) ?? run.at,
+      ...(counts.get(runId) ?? { proposals: 0, pending: 0, auto_applied: 0 }),
+      goals,
     });
   }
   return rows.sort((left, right) => right.started_seq - left.started_seq);

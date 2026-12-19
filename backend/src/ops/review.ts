@@ -38,9 +38,9 @@ export function checklist(state: LibraryState, scope: readonly string[] | "全�
       for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]?.id ?? "");
     }
   };
-  const roots = [...state.records.values()].filter(isRoot).map((record) => record.id).sort();
-  for (const root of scope === "全库" ? roots : scope) visit(root);
-  if (scope === "全库") {
+  const starts = scope === "全库" ? [...state.records.values()].filter(isRoot).map((record) => record.id).sort() : scope;
+  for (const root of starts) visit(root);
+  if (scope === "全库" && seen.size < state.records.size) {
     // 游离记录：从它所在的最高一级开始先序展开
     const rootIds = allRoots(state);
     for (const record of [...state.records.values()].sort((left, right) => (left.id < right.id ? -1 : 1))) {
@@ -69,8 +69,7 @@ export function goalsOf(state: LibraryState, runId: string): ReviewGoal[] {
 }
 
 /** 好读成体系的单位：范围里的每棵树（全库时还有游离记录所在的最高一级）。 */
-function treeUnits(state: LibraryState, scope: readonly string[] | "全库"): string[] {
-  const list = checklist(state, scope);
+function treeUnits(state: LibraryState, list: string[]): string[] {
   const inList = new Set(list);
   return list.filter((id) => {
     const parent = state.records.get(id)?.parent ?? null;
@@ -78,39 +77,71 @@ function treeUnits(state: LibraryState, scope: readonly string[] | "全库"): st
   });
 }
 
-/** 一棵树里的有效记录（含根）。 */
-function treeIds(state: LibraryState, rootId: string): string[] {
-  const ids: string[] = [];
-  const stack = [rootId];
+/** 进度只关心是否有更新。未读过的树无需展开，遇到首个更新就停止。 */
+function treeChanged(state: LibraryState, root: string, seen: number | undefined): boolean {
+  if (seen === undefined) return true;
+  const stack = [root];
   const visited = new Set<string>();
-  while (stack.length > 0) {
-    const id = stack.pop() ?? "";
+  while (stack.length) {
+    const id = stack.pop()!;
     if (visited.has(id)) continue;
     visited.add(id);
-    if (state.records.get(id)?.valid !== true) continue;
-    ids.push(id);
-    for (const child of childrenOf(state, id)) stack.push(child.id);
+    const record = state.records.get(id);
+    if (!record?.valid) continue;
+    if (record.lastSeq > seen) return true;
+    for (const child of state.children.get(id)) stack.push(child);
   }
-  return ids;
+  return false;
 }
 
-/** 某个目标在这一轮里的全部单位，和还没查的。 */
-function goalProgress(state: LibraryState, scope: readonly string[] | "全库", goal: ReviewGoal): { units: string[]; remaining: string[] } {
-  if (goal === "可信") {
-    const units = checklist(state, scope);
-    return { units, remaining: units.filter((id) => state.records.get(id)?.checked !== true) };
-  }
-  const units = goal === "好找" ? checklist(state, scope) : treeUnits(state, scope);
-  const seen = state.review.seen.get(goal) ?? new Map<string, number>();
-  // 和可信的“查过”一样跨轮有效：看过之后单位（好读成体系是整棵树里任一节点）又被改过，才要重看
-  const changedAt = (id: string): number => (goal === "好找" ? (state.records.get(id)?.lastSeq ?? 0) : Math.max(0, ...treeIds(state, id).map((node) => state.records.get(node)?.lastSeq ?? 0)));
-  return { units, remaining: units.filter((id) => (seen.get(id) ?? -1) < changedAt(id)) };
+/** 同一次读取的三个目标共用先序清单。查过与否跨轮有效，只看当前库和目标。 */
+function progressFor(state: LibraryState, list: string[], goal: ReviewGoal) {
+  const units = goal === "好读成体系" ? treeUnits(state, list) : list;
+  const seen = state.review.seen.get(goal);
+  const remaining = units.filter((id) => {
+    if (goal === "可信") return state.records.get(id)?.checked !== true;
+    if (goal === "好找") return (seen?.get(id) ?? -1) < (state.records.get(id)?.lastSeq ?? 0);
+    return treeChanged(state, id, seen?.get(id));
+  });
+  return { goal, checked: units.length - remaining.length, total: units.length, remaining };
 }
 
-/** 本轮当前在做的目标：按顺序第一个还没查完的；全查完是 null。 */
-function currentGoal(state: LibraryState, runId: string, scope: readonly string[] | "全库"): ReviewGoal | null {
-  for (const goal of goalsOf(state, runId)) if (goalProgress(state, scope, goal).remaining.length > 0) return goal;
-  return null;
+function runProgress(state: LibraryState, run: RunRow) {
+  const list = checklist(state, scopeOf(run));
+  return goalsOf(state, run.run_id).map((goal) => progressFor(state, list, goal));
+}
+
+/** 时间线只需计数。同一范围内，同一目标的进度跨轮共享；是否结束仍逐轮取。
+ * 按范围分组及时释放清单，不把每一轮的未读记录全留在内存，也不跨请求复用。
+ */
+export function runSummaries(ctx: OpContext) {
+  type Counts = { goal: ReviewGoal; checked: number; total: number };
+  const summaries = new Map<string, { finished: boolean; goals: Counts[] }>();
+  const scopes = new Map<string, RunRow[]>();
+  const state = ctx.library.state;
+  for (const run of ctx.library.ledger.reviewRuns()) {
+    if (!state.review.runs.has(run.run_id)) continue;
+    const group = scopes.get(run.scope) ?? [];
+    group.push(run);
+    scopes.set(run.scope, group);
+  }
+  for (const group of scopes.values()) {
+    const list = checklist(state, scopeOf(group[0]!));
+    const counts = new Map<ReviewGoal, Counts>();
+    for (const run of group) {
+      const goals = goalsOf(state, run.run_id).map(goal => {
+        let summary = counts.get(goal);
+        if (!summary) {
+          const { checked, total } = progressFor(state, list, goal);
+          summary = { goal, checked, total };
+          counts.set(goal, summary);
+        }
+        return { ...summary };
+      });
+      summaries.set(run.run_id, { finished: run.finished_seq !== null, goals });
+    }
+  }
+  return summaries;
 }
 
 /** 各目标允许提的改动（F14）。 */
@@ -316,14 +347,14 @@ export function next(ctx: OpContext, runId: string, budget = 20_000): BlockResul
   const state = ctx.library.state;
   const run = ctx.library.ledger.getRun(runId);
   if (run === null || run.finished_seq !== null) return { ok: false, errors: [errorDetail("FORMAT_INVALID", "run_id", { detail: "复核不存在或已结束" })] };
-  const scope = scopeOf(run);
-  const goal = currentGoal(state, runId, scope);
-  const totalRemaining = goalsOf(state, runId).reduce((sum, item) => sum + goalProgress(state, scope, item).remaining.length, 0);
-  if (goal === null) {
+  const progress = runProgress(state, run);
+  const current = progress.find(item => item.remaining.length > 0);
+  if (current === undefined) {
     return { run_id: runId, block: [], ancestor_summaries: [], related_summaries: [], token: issueToken(ctx, []), remaining: 0, done: true, goal: null, how: "全部查完，调 review_finish。" };
   }
-  if (goal === "好读成体系") return nextTree(ctx, runId, goalProgress(state, scope, goal).remaining[0] ?? "", totalRemaining);
-  const order = goalProgress(state, scope, goal).remaining;
+  const { goal, remaining: order } = current;
+  const totalRemaining = progress.reduce((sum, item) => sum + item.remaining.length, 0);
+  if (goal === "好读成体系") return nextTree(ctx, runId, order[0]!, totalRemaining);
   const withSources = goal === "可信";
   const records = new Map<string, BlockRecord>();
   const recordOf = (id: string): BlockRecord | null => {
@@ -508,15 +539,17 @@ export function submit(ctx: OpContext, raw: unknown, budget = 20_000): SubmitRes
     if (tokenReads === null) return failure([errorDetail("NOT_READ", "tokens", { token, detail: "令牌不认识（可能是服务重启过）" })]);
     for (const read of tokenReads) reads.set(read.record_id, read.semantic_version);
   }
-  const scope = scopeOf(run);
   const runGoals = goalsOf(library.state, input.run_id);
-  const goal = input.goal ?? currentGoal(library.state, input.run_id, scope) ?? runGoals[0] ?? "可信";
+  // 已指明目标且不提交 seen 时，不需要枚举本轮范围。
+  let list: string[] | undefined;
+  const records = () => list ??= checklist(library.state, scopeOf(run));
+  const goal = input.goal ?? runGoals.find(item => progressFor(library.state, records(), item).remaining.length > 0) ?? runGoals[0] ?? "可信";
   if (!runGoals.includes(goal)) return failure([errorDetail("FORMAT_INVALID", "goal", { detail: `这一轮的目标是 ${runGoals.join("、")}，没有“${goal}”` })]);
   // 可信交判断；好找、好读成体系交“看过”（F13）
   if (goal !== "可信" && input.judgments.length > 0) return failure([errorDetail("FORMAT_INVALID", "judgments", { detail: `“${goal}”目标不交判断，把看过的放进 seen` })]);
   if (goal === "可信" && input.seen.length > 0) return failure([errorDetail("FORMAT_INVALID", "seen", { detail: "“可信”目标交 judgments，不用 seen" })]);
   const errors = input.judgments.flatMap((judgment, index) => checkJudgment(ctx, JudgmentInputSchema.parse(judgment), reads, index));
-  const units = new Set(goalProgress(library.state, scope, goal).units);
+  const units = new Set(input.seen.length === 0 ? [] : goal === "好读成体系" ? treeUnits(library.state, records()) : records());
   input.seen.forEach((id, index) => {
     if (!units.has(id)) errors.push(errorDetail("FORMAT_INVALID", `seen[${index}]`, { detail: `${id} 不是本轮“${goal}”要查的${goal === "好读成体系" ? "树" : "记录"}` }));
     else if (!reads.has(id)) errors.push(errorDetail("NOT_READ", `seen[${index}]`, { record: id }));
@@ -592,11 +625,7 @@ export interface StatusResult {
 export function status(ctx: OpContext, runId: string): StatusResult {
   const run = ctx.library.ledger.getRun(runId);
   if (run === null) return { run_id: runId, checked: 0, total: 0, remaining: [], finished: false, goals: [] };
-  const state = ctx.library.state;
-  const goals = goalsOf(state, runId).map((goal) => {
-    const progress = goalProgress(state, scopeOf(run), goal);
-    return { goal, checked: progress.units.length - progress.remaining.length, total: progress.units.length, remaining: progress.remaining };
-  });
+  const goals = runProgress(ctx.library.state, run);
   return {
     run_id: runId,
     checked: goals.reduce((sum, item) => sum + item.checked, 0),

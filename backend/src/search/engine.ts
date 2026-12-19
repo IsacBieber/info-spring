@@ -138,6 +138,7 @@ export class SearchIndex {
   readonly lexical = new LexicalIndex();
   private readonly tracked = new Map<string, Tracked>();
   private syncedSeq = -1;
+  private syncedSources = 0;
   private syncedState: LibraryState | null = null;
   /** 新出现的单位（给按意思检索的后台编码用）。 */
   private readonly listeners = new Set<(units: Unit[]) => void>();
@@ -154,10 +155,12 @@ export class SearchIndex {
   /** 和当前状态对齐：库没变就什么都不做；变了只替换签名变了的实体。 */
   sync(state: LibraryState): void {
     if (this.syncedState === state && this.syncedSeq === state.seq) return;
-    const seen = new Set<string>();
+    // 同一对象只追加事件，取代和移入回收站均保留实体。撤回、事务回滚会换状态，需重新核对全库。
+    const incremental = this.syncedState === state && this.syncedSeq < state.seq;
+    const seen = incremental ? null : new Set<string>();
     const added: Unit[] = [];
     const update = (key: string, next: EntityUnits | null): void => {
-      seen.add(key);
+      seen?.add(key);
       const current = this.tracked.get(key);
       if (next === null) {
         if (current !== undefined) {
@@ -166,16 +169,25 @@ export class SearchIndex {
         }
         return;
       }
-      if (current?.signature === next.signature) return;
+      // 换状态后，笔记版本号或原文长度相同也可能是不同内容。
+      if (current?.signature === next.signature && (incremental || key.startsWith("record:"))) return;
       if (current !== undefined) for (const ordinal of current.ordinals) this.lexical.remove(ordinal);
       this.tracked.set(key, { signature: next.signature, ordinals: next.units.map((unit) => this.lexical.add(unit)) });
       added.push(...next.units);
     };
-    for (const id of state.records.keys()) update(`record:${id}`, recordUnits(state, id));
-    for (const id of state.sources.keys()) update(`source:${id}`, sourceUnits(state, id));
+    for (const record of state.records.values()) {
+      if (incremental && record.lastSeq <= this.syncedSeq) continue;
+      update(`record:${record.id}`, recordUnits(state, record.id));
+    }
+    if (!incremental || this.syncedSources !== state.sources.size) {
+      for (const id of state.sources.keys()) {
+        const key = `source:${id}`;
+        if (!incremental || !this.tracked.has(key)) update(key, sourceUnits(state, id));
+      }
+    }
     for (const id of state.notes.keys()) update(`note:${id}`, noteUnits(state, id));
-    for (const key of [...this.tracked.keys()]) {
-      if (!seen.has(key)) update(key, null);
+    if (seen !== null) {
+      for (const key of this.tracked.keys()) if (!seen.has(key)) update(key, null);
     }
     const compacted = this.lexical.compact();
     if (compacted !== null) {
@@ -183,6 +195,7 @@ export class SearchIndex {
     }
     this.syncedState = state;
     this.syncedSeq = state.seq;
+    this.syncedSources = state.sources.size;
     if (added.length > 0) for (const listener of this.listeners) listener(added);
   }
 

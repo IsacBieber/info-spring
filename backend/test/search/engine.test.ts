@@ -170,6 +170,48 @@ describe("模糊时反问", () => {
 });
 
 describe("增量更新", () => {
+  test("跨多次写入同步记录、原文和笔记，回收与恢复后仍和全量重建一致", () => {
+    withLibrary((_ctx, store) => {
+      const index = new SearchIndex();
+      const units = (target: SearchIndex) => {
+        target.sync(store.state);
+        return target.allUnits().sort((a, b) => a.key.localeCompare(b.key));
+      };
+      units(index);
+      store.write([
+        { type: "root_state_updated", actor, at: AT, payload: { record_id: "r1", goal: "压缩内存", progress: "完成", basis: [] } },
+        { type: "source_captured", actor, at: AT, payload: { source_id: "s2", kind: "会话", locator: "测量", text: "性能取样", previous_source_id: null } },
+        record("r6", "r1", "新的记录", "跟踪成本", ["压缩比例"]),
+        { type: "record_superseded", actor, at: AT, payload: { old_id: "r2", new_id: "r6", children: [] } },
+      ]);
+      store.write([{ type: "note_created", actor: "user", at: AT, payload: { note_id: "n1", folder_id: "", title: "读书笔记" } }]);
+      expect(units(index)).toEqual(units(new SearchIndex()));
+      for (const type of ["note_trashed", "note_restored"] as const) {
+        store.write([{ type, actor: "user", at: AT, payload: { note_id: "n1" } }]);
+        expect(units(index)).toEqual(units(new SearchIndex()));
+      }
+    });
+  });
+
+  test("事务回滚后同序号、同版本号的内容不能复用失败事务的索引", () => {
+    withLibrary((_ctx, store) => {
+      const index = new SearchIndex();
+      const add = (title: string) => store.write([
+        { type: "note_created", actor: "user", at: AT, payload: { note_id: "n1", folder_id: "", title } },
+        { type: "source_captured", actor, at: AT, payload: { source_id: "s2", kind: "会话", locator: "实验", text: title, previous_source_id: null } },
+      ]);
+      expect(() => store.atomically(() => {
+        add("待定方案");
+        index.sync(store.state);
+        throw new Error("放弃");
+      })).toThrow("放弃");
+      add("最终定稿");
+      index.sync(store.state);
+      expect(index.allUnits().filter(unit => unit.text === "最终定稿")).toHaveLength(2);
+      expect(index.allUnits().some(unit => unit.text === "待定方案")).toBe(false);
+    });
+  });
+
   test("反复修改后索引空间有界，字面、弱匹配和向量结果与重建相同", () => {
     withLibrary((_ctx, store) => {
       const index = new SearchIndex();

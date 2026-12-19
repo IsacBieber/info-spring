@@ -8,7 +8,7 @@
 import { parseEvent, type TypedEvent } from "../../../shared/schema/event-schemas";
 import type { NewEvent, StoredEvent } from "../../../shared/schema/events";
 import { Ledger, type StoredSource } from "../persist/ledger";
-import { apply } from "./apply";
+import { apply, RevisionChecks } from "./apply";
 import { diffDigests, digestState, type TableDigest } from "./digest";
 import { restoreState, serializeState } from "./snapshot";
 import { buildTextIndexes, createState, type LibraryState } from "./state";
@@ -82,18 +82,22 @@ export class Library {
   private replayFrom(start: LibraryState, voided: ReadonlySet<number>): LibraryState {
     const state = start;
     state.textIndexed = false; // 文字索引只给查询用，重放完再一次建好，比逐条维护快得多
+    const checks = new RevisionChecks();
     for (const stored of this.ledger.iterateEvents(state.seq)) {
-      if (!voided.has(stored.seq)) apply(state, this.typed(stored));
+      if (!voided.has(stored.seq)) apply(state, this.typed(stored), checks);
       state.seq = stored.seq;
     }
-    buildTextIndexes(state);
+    checks.flush(state);
     return state;
   }
 
   private load(beforeSeq = Number.MAX_SAFE_INTEGER): LibraryState {
     const snapshot = this.ledger.snapshotAtOrBefore(beforeSeq);
     const start = snapshot === null ? createState() : restoreState(snapshot.state, (id) => this.ledger.sourceText(id) ?? "", { deferTextIndexes: true });
-    return this.replayFrom(start, this.ledger.voided());
+    const state = this.replayFrom(start, this.ledger.voided());
+    // 只有要接着读写的状态需要检索索引。全量自检比较所有派生表，摘要不读取检索索引。
+    buildTextIndexes(state);
+    return state;
   }
 
   /** 内存从账本重建（写入失败、撤回作废事件之后）。 */
