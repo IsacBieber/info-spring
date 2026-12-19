@@ -38,7 +38,7 @@ export function Compare({ p, split, onSplit }: { p: Proposal; split: boolean; on
   const displayed = !all && canFold ? changes : rows
   return <div className="review-compare">
     {onSplit && <div className="mb-2 flex items-center gap-2">
-      <h3 className="mr-auto text-list font-semibold">{move ? "上级记录" : "改动对照"}</h3>
+      <h3 className="mr-auto text-body font-semibold">{move ? "上级记录" : "改动对照"}</h3>
       {canFold && <button className="text-meta text-primary hover:underline" onClick={() => setAll(!all)}>{all ? "只看改动" : "展开未改动的 " + (rows.length - changes.length) + " 段"}</button>}
       <div className="compare-toggle rounded-md bg-muted p-0.5">
         {([true, false] as const).map(s => {
@@ -48,7 +48,7 @@ export function Compare({ p, split, onSplit }: { p: Proposal; split: boolean; on
         })}
       </div>
     </div>}
-    <div className={cn("overflow-hidden rounded-lg border bg-card text-[15px]", split && "compare-split")}>
+    <div className={cn("overflow-hidden rounded-lg border bg-card text-body", split && "compare-split")}>
       <div className="compare-head divide-x border-b bg-muted/50 text-meta font-medium">
         <div className="px-4 py-1.5 text-muted-foreground">修改前</div>
         <div className="px-4 py-1.5 text-primary">建议改为</div>

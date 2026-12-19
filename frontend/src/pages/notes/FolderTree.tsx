@@ -95,7 +95,7 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
               }}
               className={cn(
                 "group flex cursor-default items-center gap-1 rounded-md pr-1",
-                selected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
+                selected ? "font-medium text-accent-foreground" : "hover:bg-muted",
                 dropOn === f.id && "ring-2 ring-primary/50",
               )}
               style={{ paddingLeft: 4 + depth * 16 }}
@@ -110,7 +110,7 @@ export function FolderTree({ parent, depth, a }: { parent: string | null; depth:
               >
                 <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
               </button>
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              <FolderIcon className={cn("size-4 shrink-0", selected ? "fill-primary/10 text-primary" : "text-muted-foreground")} />
               {a.renaming === f.id ? (
                 <FolderName folder={f} onDone={(name) => { a.setRenaming(null); if (name) a.onRename(f.id, name) }} />
               ) : (
@@ -155,11 +155,11 @@ export function NoteRow({ note, a, indent = 8, pinned }: { note: Note; a: TreeAc
       }}
       draggable
       onDragStart={(e) => dragStart(e, { kind: "note", id: note.id })}
-      className={cn("group flex items-center gap-1 rounded-md pr-1", note.id === a.currentNote ? "bg-accent text-accent-foreground" : "hover:bg-muted")}
+      className={cn("group my-0.5 flex items-center gap-1 rounded-lg pr-1", note.id === a.currentNote ? "bg-accent font-medium text-accent-foreground" : "hover:bg-muted")}
       style={{ paddingLeft: indent }}
     >
       <button onClick={() => a.onOpen(note.id)} title={note.title || "无标题笔记"} className="flex min-w-0 flex-1 items-center gap-2 py-[6px] text-left text-list">
-        {a.notebook.pins.includes(note.id) ? <Star className="size-3.5 shrink-0 fill-primary text-primary"/> : <FileText className="size-3.5 shrink-0 opacity-60"/>}
+        {a.notebook.pins.includes(note.id) ? <Star className="size-3.5 shrink-0 fill-primary text-primary"/> : <FileText className={cn("size-4 shrink-0", note.id === a.currentNote ? "text-primary" : "text-muted-foreground/80")}/>}
         <span className="truncate">{note.title || "无标题笔记"}</span>
       </button>
       <RowMenu label={`“${note.title || "无标题笔记"}”的操作`} open={menu} setOpen={setMenu}>

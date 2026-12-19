@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useUi } from "@/state/ui"
 import { useData } from "@/state/data"
-import { FolderPlus, Plus, Search, Star, X } from "lucide-react"
+import { CheckSquare2, FileUp, FolderPlus, LayoutTemplate, Plus, Search, Star, Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { BAR, CollapseButton } from "@/components/PaneButtons"
@@ -16,6 +16,8 @@ export function NotesPane() {
   const n = useNotes()
   const { notebook } = useUi()
   const { noteLinks } = useData()
+  const editing = !!n.note && !notebook.view
+  const remaining = Array.from(noteLinks.info.values()).reduce((n, info) => n + info.tasks.filter(t => !t.checked).length, 0)
   const [query, setQuery] = useState("")
   const term = query.trim().toLowerCase()
   const matches = term ? n.notes.filter(note => note.title.toLowerCase().includes(term) ||
@@ -51,7 +53,7 @@ export function NotesPane() {
     notebook,
     folders: n.folders,
     notes: n.notes,
-    currentNote: n.note?.id,
+    currentNote: notebook.view ? undefined : n.note?.id,
     selectedFolder: n.target,
     renaming,
     setRenaming,
@@ -74,7 +76,7 @@ export function NotesPane() {
     : null
 
   return (
-    <div className="flex min-h-0 w-full flex-col bg-background">
+    <div className="note-sidebar flex min-h-0 w-full flex-col bg-background">
       {/* 标题也是“最上级”：点它取消选中文件夹；把笔记或文件夹拖到这里就移到最上级 */}
       <div
         className={cn("flex items-center gap-1 px-3", BAR, dropTop && "bg-accent")}
@@ -91,44 +93,51 @@ export function NotesPane() {
           if (item) drop(item, null)
         }}
       >
-        <button className="flex-1 truncate pl-1 text-left text-list font-semibold" onClick={() => n.selectFolder(null)} title="回到最上级（也可以把笔记拖到这里）">
-          全部笔记
+        <button className="flex-1 truncate pl-1 text-left text-body font-semibold" onClick={() => { n.selectFolder(null); n.show("all") }} title="查看全部笔记（也可以把笔记拖到这里移到最上级）">
+          全部笔记<span aria-hidden className="ml-2 text-meta font-normal text-muted-foreground tabular-nums">{n.notes.length}</span>
         </button>
         <CollapseButton />
       </div>
 
-      <div className="space-y-2 px-3 pt-3">
-        <Button variant="outline" className="w-full justify-start bg-card" onClick={() => newNote(n.target)} title={`建在：${folderLabel(n.folders, n.target)}`}>
-          <Plus className="size-4" />新建笔记
-        </Button>
-        <label className="flex items-center gap-2 rounded-md border border-transparent px-2.5 text-muted-foreground focus-within:border-ring focus-within:bg-card">
+      <div className="space-y-2.5 px-3 pt-4">
+        {editing && <div className="flex gap-1.5">
+          <Button className="min-w-0 flex-1" onClick={() => newNote(n.target)} title={`建在：${folderLabel(n.folders, n.target)}`}>
+            <Plus className="size-4" />新建笔记
+          </Button>
+          <Button variant="outline" size="icon" aria-label="从模板新建" title="从模板新建" onClick={() => n.compose("templates")}><LayoutTemplate/></Button>
+          <Button variant="outline" size="icon" aria-label="导入文件" title="导入 Markdown 或文本" onClick={() => n.compose("import")}><FileUp/></Button>
+        </div>}
+        <button className={cn("flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-list hover:bg-muted", notebook.view === "tasks" && "bg-accent text-accent-foreground")} onClick={() => n.show("tasks")}>
+          <CheckSquare2 size={17} className="text-primary"/>全部待办<span className="ml-auto rounded-md bg-accent px-2 text-meta font-medium tabular-nums text-accent-foreground">{remaining}</span>
+        </button>
+        <label className="flex items-center gap-2 rounded-lg border bg-card px-2.5 text-muted-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
           <Search size={15}/>
-          <input className="h-8 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选标题和正文" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery("") } }}/>
+          <input aria-label="筛选标题和正文" className="h-9 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选侧栏笔记" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery("") } }}/>
           {query && <button aria-label="清空筛选" onClick={() => setQuery("")}><X size={14}/></button>}
         </label>
       </div>
 
       {/* 点空白处取消选中文件夹 */}
-      <nav className="min-h-0 flex-1 overflow-auto p-2" onClick={(e) => e.target === e.currentTarget && n.selectFolder(null)}>
+      <nav className="min-h-0 flex-1 overflow-auto px-3 pt-4 pb-3" onClick={(e) => e.target === e.currentTarget && n.selectFolder(null)}>
         {term ? <>
           <div className="px-2 pb-1 text-meta text-muted-foreground">{matches.length} 篇匹配</div>
           {matches.map(note => <NoteRow key={note.id} note={note} a={actions}/>)}
         </> : <>
         {pinned.length > 0 && <>
-          <div className="flex items-center gap-1.5 px-2 pb-1 text-meta font-medium text-muted-foreground"><Star size={13}/>置顶收藏</div>
+          <div className="flex items-center gap-1.5 px-2 pb-1.5 text-meta font-medium text-muted-foreground"><Star size={13}/>置顶收藏</div>
           {pinned.map(note => <NoteRow key={note.id} note={note} a={actions} pinned/>)}
           <div className="mx-2 my-3 border-t" />
         </>}
         {n.notes.length > pinned.length && (
           <>
-            <div className="px-2 pt-1 pb-1 text-meta font-medium text-muted-foreground">最近编辑</div>
+            <div className="px-2 pt-1 pb-1.5 text-meta font-medium text-muted-foreground">最近编辑</div>
             {n.notes.filter(x => !notebook.pins.includes(x.id)).slice(0, 3).map((x) => (
               <NoteRow key={x.id} note={x} a={actions} />
             ))}
-            <div className="mx-2 my-2 border-t" />
+            <div className="mx-2 my-4 border-t" />
           </>
         )}
-        <div className="px-2 pb-1 text-meta font-medium text-muted-foreground">文件夹与笔记</div>
+        <div className="px-2 pb-1.5 text-meta font-medium text-muted-foreground">文件夹与笔记</div>
         <FolderTree parent={null} depth={0} a={actions} />
         <button
           className="mt-1 flex w-full items-center gap-2 rounded-md px-2 py-[5px] text-left text-list text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -138,6 +147,7 @@ export function NotesPane() {
         </button>
         </>}
       </nav>
+      <button onClick={() => n.show("trash")} className={cn("flex h-12 shrink-0 items-center gap-2 border-t px-4 text-list text-muted-foreground hover:bg-muted", notebook.view === "trash" && "text-primary")}><Trash2 size={15}/>回收站</button>
 
       <Dialog open={deleting !== null} onOpenChange={(o) => !o && setDeleting(null)}>
         <DialogContent>

@@ -10,10 +10,10 @@ export function Section({ title, aside, children, className, bodyClassName }: {
   bodyClassName?: string
 }) {
   return (
-    <section className={cn("overflow-hidden rounded-lg border bg-card", className)}>
+    <section className={cn("overflow-hidden rounded-xl border bg-card shadow-xs", className)}>
       {title && (
-        <header className="flex items-baseline justify-between gap-3 border-b px-4 py-3">
-          <h2 className="text-body font-semibold leading-snug">{title}</h2>
+        <header className="flex items-baseline justify-between gap-3 border-b px-5 py-3.5">
+          <h2 className="text-[17px] font-semibold leading-snug">{title}</h2>
           {aside && <div className="text-meta text-muted-foreground">{aside}</div>}
         </header>
       )}

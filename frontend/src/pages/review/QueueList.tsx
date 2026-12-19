@@ -40,7 +40,7 @@ export function QueueList({ rows, index, choose, busy }: {
           <span className="ml-auto truncate">{p.status === "待处理" ? (p.choice ? "待选择" : "目标 · " + p.goal) : p.decided?.auto || p.autoApplied ? "自动生效" : p.status}</span>
           {p.status === "需先接受依赖" ? <Link2 size={14}/> : p.choice && <ArrowUpRight size={14}/>}
         </span>
-        <span className="mt-1 block truncate text-[15px] font-medium">{p.summary}</span>
+        <span className="mt-1 block truncate text-body font-medium">{p.summary}</span>
         <span className="mt-0.5 block truncate text-meta text-muted-foreground">{p.target_title || p.target}</span>
       </button>)}
     </div>

@@ -44,7 +44,7 @@ internal static class NotebookPreferences
                 // 笔记 ID 是 note + 数字。限制可写字符，拒绝额外字段、正文和任意字符串。
                 var data = message.notebook;
                 if (!System.Text.RegularExpressions.Regex.IsMatch(data,
-                    @"\A(?:[\[\]{},:0-9]|""(?:tabs|pins|current|positions|note[0-9]+)"")+\z",
+                    @"\A(?:[\[\]{},:0-9]|""(?:tabs|pins|current|positions|paper|face|size|leading|width|note[0-9]+)"")+\z",
                     System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(50))) return;
                 var file = FileName(profile);
                 string tmp = file + ".tmp";

@@ -60,6 +60,19 @@ function session(note: Note) {
   return state
 }
 export const noteSession = (note: Note) => pending.get(note.id) ?? session(note)
+export function hasLocalDraft(id: string, revision: number) {
+  const current = pending.get(id)
+  return !!current && (current.status.state !== "saved" || current.revision > revision)
+}
+
+// 新建接口只接受标题。正文沿用编辑器的串行保存和冲突提示，网络失败时保留可重试草稿。
+export function seedNote(id: string, title: string, blocks: unknown[]) {
+  const fresh = session({ id, title, rev: 0, folderId: null, blocks: [], updated: "" })
+  fresh.mark()
+  fresh.capture({ title, blocks })
+  return fresh.flush()
+}
+
 export function releaseSaved(notes: Note[]) {
   if (!pending.size) return
   const versions = new Map(notes.map(n => [n.id, n.rev]))

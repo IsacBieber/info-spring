@@ -111,6 +111,27 @@ internal static class Smoke
                     await web.ExecuteScriptAsync("document.querySelector('button[aria-label=置顶收藏]').click()");
                     await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('button[aria-label=取消置顶]')") == "true" &&
                         NotebookPreferences.Read(Path.Combine(temp, "profile")).Contains("note1"), "desktop notebook pin");
+                    await web.ExecuteScriptAsync("document.querySelector('main button[aria-label=笔记总览]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('.note-hub')") == "true", "note overview");
+                    await web.ExecuteScriptAsync("document.querySelector('.note-hub button[aria-label=回收站]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("document.querySelector('main').innerText.includes('回收站是空的')") == "true",
+                        "cannot read trash through /api/notes");
+                    await web.ExecuteScriptAsync("Array.from(document.querySelectorAll('main button')).find(b=>b.innerText==='模板与导入').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('[role=dialog] fieldset')") == "true","no template dialog");
+                    await web.ExecuteScriptAsync("Array.from(document.querySelectorAll('[role=dialog] button')).find(b=>b.innerText==='创建并打开').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("document.getElementById('note-title')?.value==='会议纪要' && document.querySelector('.bn-editor')?.innerText.includes('行动项')") == "true",
+                        "could not create meeting notes");
+                    await web.ExecuteScriptAsync("document.querySelector('button[aria-label=查找与替换]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('input[aria-label=查找正文]')") == "true", "missing find bar");
+                    await web.ExecuteScriptAsync("document.querySelector('.note-tabs button').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('button[aria-label=取消置顶]')") == "true","return to pin");
+                    await web.ExecuteScriptAsync("document.querySelector('button[aria-label=阅读排版]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('button[aria-label=增大字号]')") == "true", "no layout controls");
+                    await web.ExecuteScriptAsync("document.querySelector('button[aria-label=增大字号]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("getComputedStyle(document.querySelector('.bn-editor')).fontSize") == "\"19px\"" &&
+                        NotebookPreferences.Read(Path.Combine(temp, "profile")).Contains("\"size\":19"), "desktop font size not saved");
+                    await web.ExecuteScriptAsync("document.querySelector('button[aria-label=关闭排版]').click()");
+                    Console.WriteLine("Note overview, trash, template creation, find bar and typography OK");
                     await web.ExecuteScriptAsync("document.querySelector('aside button[aria-label=首页]').click()");
                     await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('.home-review')") == "true",
                         "home after note creation");
@@ -155,7 +176,9 @@ internal static class Smoke
                     await web.ExecuteScriptAsync("document.querySelector('aside button[aria-label=笔记]').click()");
                     await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('button[aria-label=取消置顶]') && !!document.getElementById('note-title')") == "true",
                         "lost active note or pin on port change");
-                    Console.WriteLine("Active note and pin survived service restart");
+                    await Until(async () => await web.ExecuteScriptAsync("document.querySelector('.bn-editor') && getComputedStyle(document.querySelector('.bn-editor')).fontSize") == "\"19px\"",
+                        "lost typography on port change");
+                    Console.WriteLine("Active note, pin and typography survived service restart");
                     await Task.Delay(200);
                     window.FormClosed += (sender, ev) => {
                         if (local.ReadLock() != null) result = 0;

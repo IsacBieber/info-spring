@@ -11,6 +11,7 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
 }) {
   const { noteLinks, notes, d } = useData()
   const incoming = noteLinks.incoming.get(reference({kind: "note", id})) ?? []
+  const baseLevel = info.headings.some(h => h.level === 1) ? 1 : 2
   const [active, setActive] = useState("")
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -36,6 +37,8 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
     element.addEventListener("scroll", update)
     const observer = new ResizeObserver(update)
     observer.observe(element)
+    const paper = element.querySelector(".note-paper")
+    if (paper) observer.observe(paper)
     return () => { element.removeEventListener("scroll", update); observer.disconnect(); cancelAnimationFrame(frame) }
   }, [mode, info, top, hidden])
 
@@ -53,9 +56,9 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
   return <>
     <button className="note-scrim absolute inset-0 z-10 bg-black/15" aria-label="关闭侧面板" onClick={() => setMode(null)}/>
     <aside className="note-panel flex min-h-0 shrink-0 flex-col overflow-hidden border-l bg-background" aria-label="笔记辅助面板">
-      <div className="flex shrink-0 items-center gap-1 px-3 py-3">
+      <div className="flex shrink-0 items-center gap-1 px-3 pt-4 pb-3">
         {(["outline", "links"] as const).map((tab,i) => <button key={tab} aria-pressed={tab === mode} onClick={() => setMode(tab)}
-          className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-meta", tab === mode ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-muted")}>
+          className={cn("flex items-center gap-1.5 rounded-md px-2 py-1.5 text-list", tab === mode ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-muted")}>
           {i === 0 ? <ListTree size={14}/> : <Network size={14}/>}{i === 0 ? "大纲" : "关联"}</button>)}
         <button className="ml-auto rounded p-1 text-muted-foreground hover:bg-muted" aria-label="关闭面板" onClick={() => setMode(null)}><X size={15}/></button>
       </div>
@@ -65,7 +68,7 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
           {info.headings.map((h,i) => {
             if (hidden.has(h.id)) return null
             const canFold = (info.headings[i+1]?.index ?? info.ids.length) > h.index + 1 || info.headings[i+1]?.level > h.level
-            return <div key={h.id} className={cn("flex items-center rounded-md text-meta hover:bg-muted", active === h.id && "bg-accent/65 font-medium text-accent-foreground")} style={{paddingLeft: Math.max(0, h.level - 1) * 12}}>
+            return <div key={h.id} className={cn("my-0.5 flex items-center rounded-md hover:bg-muted", h.level <= baseLevel ? "text-list font-medium" : "text-meta text-muted-foreground", active === h.id && "bg-accent font-medium text-accent-foreground")} style={{paddingLeft: Math.max(0, h.level - baseLevel) * 14}}>
               {canFold ? <button onClick={() => toggle(h.id)} className="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:bg-card" aria-label={(folded.has(h.id) ? "展开 " : "折叠 ") + h.title} aria-expanded={!folded.has(h.id)}>
                 <ChevronRight size={13} className={cn("transition-transform", !folded.has(h.id) && "rotate-90")}/></button> : <span className="w-6 shrink-0"/>}
               <button className="min-w-0 flex-1 truncate py-1.5 pr-2 text-left" title={h.title} aria-current={active === h.id} onClick={() => jump(h.id)}>{h.title}</button>

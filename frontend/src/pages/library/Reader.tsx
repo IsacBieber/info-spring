@@ -89,7 +89,7 @@ function RecordReader({ r }: { r: RecordItem }) {
       </div>
 
       <div className="mx-auto grid max-w-[1120px] gap-6 px-4 pt-8 pb-20 md:px-8 xl:grid-cols-[minmax(0,1fr)_220px]">
-        <article className="min-w-0 max-w-[760px]">
+        <article className="min-w-0 max-w-[760px] [overflow-wrap:anywhere]">
         {r.supersededBy && (
           <Notice>
             这是旧记录，已被新记录取代，新窗口不会读到它。{" "}
@@ -101,10 +101,10 @@ function RecordReader({ r }: { r: RecordItem }) {
         {!r.root && !r.parent && <Notice>这条记录没有挂在任何树上，新窗口按阅读路径读不到它。</Notice>}
 
         <Tabs value={tab} onValueChange={setTab}>
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="px-5 pt-5 pb-4">
+          <section className="overflow-hidden rounded-xl border bg-card shadow-xs">
+            <div className="px-5 pt-6 pb-5">
               <h1 className="text-title font-semibold leading-snug">{r.title}</h1>
-              <p className="mt-1.5 text-muted-foreground">{r.purpose}</p>
+              <p className="mt-2 text-body text-muted-foreground">{r.purpose}</p>
               <div className="mt-3 xl:hidden"><Facts r={r} inline /></div>
             </div>
             <div className="border-t px-3 py-2">
@@ -123,9 +123,9 @@ function RecordReader({ r }: { r: RecordItem }) {
               <Section title="关键结论">
                 <ul className="divide-y">
                   {r.keyPoints.map((k, i) => (
-                    <li key={i} className="flex items-baseline gap-3 px-4 py-2.5">
+                    <li key={i} className="flex items-baseline gap-3 px-5 py-3">
                       <span className="mt-2 size-1.5 shrink-0 rounded-sm bg-primary" />
-                      <Markdown text={k.text} inline className="min-w-0 flex-1" titleOf={titleOf} onOpenRecord={open} />
+                      <Markdown text={k.text} inline className="min-w-0 flex-1 text-[17px] leading-[1.85]" titleOf={titleOf} onOpenRecord={open} />
                       {k.cite && (
                         <Button variant="ghost" size="sm" className="h-7 px-2 text-meta text-muted-foreground" onClick={() => { setCite(k.id); setTab("original") }}>
                           出处
@@ -137,7 +137,7 @@ function RecordReader({ r }: { r: RecordItem }) {
               </Section>
             )}
             {r.detail && (
-              <Section title="详细内容" bodyClassName="px-4 py-3">
+              <Section title="详细内容" bodyClassName="px-5 py-4 text-[17px] leading-[1.85]">
                 <Markdown text={r.detail} titleOf={titleOf} onOpenRecord={open} />
               </Section>
             )}

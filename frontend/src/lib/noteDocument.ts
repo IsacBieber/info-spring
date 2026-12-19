@@ -12,7 +12,8 @@ export function parseReference(href: string): Target | undefined {
 type Block = {
   id?: string
   type?: string
-  props?: { level?: number }
+  props?: { level?: number; checked?: boolean }
+  styles?: { code?: boolean }
   href?: string
   text?: string
   content?: unknown
@@ -21,35 +22,87 @@ type Block = {
   cells?: unknown[]
 }
 export type Heading = { id: string; level: number; title: string; index: number }
-export type NoteInfo = { chars: number; headings: Heading[]; refs: Target[]; ids: string[]; text: string }
+export type NoteTask = { id: string; path: number[]; text: string; checked: boolean }
+export type NoteInfo = { tags: string[]; tasks: NoteTask[]; chars: number; headings: Heading[]; refs: Target[]; ids: string[]; text: string }
 
-// 仅检查正文、表格和子块，不遍历图片的 data URL。标题以顶层章节为折叠单位。
+// 标签必须独立成词。保留层级分隔符，不把网址、Markdown 标题、行内代码和代码块当成标签。
+export function tagsIn(text: string): string[] {
+  const tags = new Set<string>()
+  const pattern = /(?:^|[\s，。；、（(【「,;])#([\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*(?:\/[\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*)*)/gu
+  for (const match of text.matchAll(pattern)) tags.add(match[1]!.toLowerCase())
+  return [...tags]
+}
+
+// 只遍历文字、表格、子块。跳过图片等资源的 data URL。
 export function inspectNote(blocks: unknown[]): NoteInfo {
   const refs = new Map<string, Target>()
   const headings: Heading[] = []
+  const tasks: NoteTask[] = []
+  const tags = new Set<string>()
   const ids: string[] = []
-  const content = (raw: unknown): string => {
-    if (typeof raw === "string") return raw
-    if (Array.isArray(raw)) return raw.map(content).join("")
+  const lines: string[] = []
+  let tagLine = ""
+  function inline(raw: unknown): string {
+    if (typeof raw === "string") { tagLine += raw; return raw }
+    if (Array.isArray(raw)) return raw.map(inline).join("")
     if (!raw || typeof raw !== "object") return ""
     const item = raw as Block
     if (item.type === "link" && typeof item.href === "string") {
       const ref = parseReference(item.href)
       if (ref) refs.set(reference(ref), ref)
     }
-    if (typeof item.text === "string") return item.text
-    return content(item.content) + content(item.children) + content(item.rows) + content(item.cells)
-  }
-  const text = blocks.map((raw, index) => {
-    const block = raw as Block | null
-    ids.push(block?.id ?? "")
-    const title = content(block?.content)
-    if (block?.id && block.type === "heading") {
-      headings.push({ id: block.id, level: block.props?.level ?? 1, title: title.trim() || "无标题章节", index })
+    if (typeof item.text === "string") {
+      tagLine += item.styles?.code ? " " : item.text
+      return item.text
     }
-    return title + content(block?.children)
-  }).join("\n")
-  return { headings, ids, refs: [...refs.values()], text, chars: text.replace(/\s/g, "").length }
+    if (item.rows) return item.rows.map(inline).join("\n")
+    if (item.cells) return item.cells.map(cell => { tagLine += " "; return inline(cell) }).join("\t")
+    return inline(item.content)
+  }
+  function walk(items: unknown[], parent: number[]) {
+    items.forEach((raw, index) => {
+      const block = raw as Block | null
+      if (!parent.length) ids.push(block?.id ?? "")
+      if (!block) return
+      tagLine = ""
+      const text = inline(block.content)
+      lines.push(text)
+      if (block.type !== "codeBlock" && tagLine.includes("#")) {
+        for (const tag of tagsIn(tagLine)) tags.add(tag)
+      }
+      if (!parent.length && block.id && block.type === "heading") {
+        headings.push({ id: block.id, level: block.props?.level ?? 1, title: text.trim() || "无标题章节", index })
+      }
+      if (block.type === "checkListItem") {
+        tasks.push({ id: block.id ?? "", path: [...parent, index], text: text.trim(), checked: block.props?.checked === true })
+      }
+      if (block.children?.length) walk(block.children, [...parent, index])
+    })
+  }
+  walk(blocks, [])
+  const text = lines.join("\n")
+  return { headings, ids, refs: [...refs.values()], text, chars: text.replace(/\s/g, "").length, tasks, tags: [...tags] }
+}
+
+// 路径和 ID 都匹配才修改。沿路径复制，其他块、行内样式和附件保持原样。
+export function toggleTask(blocks: unknown[], task: NoteTask): unknown[] | null {
+  const visit = (items: unknown[], depth: number): unknown[] | null => {
+    const index = task.path[depth]
+    if (index === undefined) return null
+    const block = items[index] as Block | undefined
+    if (!block) return null
+    const next = items.slice()
+    if (depth === task.path.length - 1) {
+      if (block.type !== "checkListItem" || (block.id ?? "") !== task.id || !!block.props?.checked !== task.checked) return null
+      next[index] = { ...block, props: { ...block.props, checked: !task.checked } }
+    } else {
+      const children = block.children && visit(block.children, depth + 1)
+      if (!children) return null
+      next[index] = { ...block, children }
+    }
+    return next
+  }
+  return visit(blocks, 0)
 }
 
 export function foldedBlocks(info: NoteInfo, folded: Set<string>) {

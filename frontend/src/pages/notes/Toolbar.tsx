@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import {
-  ALargeSmall, Baseline, Bold, ChevronDown, Code2, Highlighter, Italic, List, ListChecks, ListOrdered, Quote, Redo2, RemoveFormatting, Strikethrough, Type, Underline, Undo2,
+  ALargeSmall, Baseline, Bold, ChevronDown, ChevronLeft, ChevronRight, Code2, Highlighter, Italic, List, ListChecks, ListOrdered, Quote, Redo2, RemoveFormatting, Strikethrough, Type, Underline, Undo2,
 } from "lucide-react"
 import type { BlockNoteEditor } from "@blocknote/core"
 import { Button } from "@/components/ui/button"
@@ -59,7 +59,41 @@ const CLEARABLE_STYLES = ["bold", "italic", "underline", "strike", "code", "text
 
 type StyleKey = "bold" | "italic" | "underline" | "strike" | "fontSize" | "fontFamily" | "backgroundColor" | "textColor"
 
-export function Toolbar({ editor }: { editor: Ed }) {
+// 保留整排工具的键盘与触控滚动，只有内容被遮住时才显示翻页按钮。
+function FormatStrip({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [overflow, setOverflow] = useState(false)
+  const [start, setStart] = useState(true)
+  const [end, setEnd] = useState(false)
+  useEffect(() => {
+    const el = ref.current!
+    const check = () => {
+      setOverflow(el.firstElementChild!.scrollWidth > el.parentElement!.clientWidth + 1)
+      setStart(el.scrollLeft < 1)
+      setEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)
+    }
+    const observer = new ResizeObserver(check)
+    observer.observe(el)
+    observer.observe(el.firstElementChild!)
+    observer.observe(el.parentElement!)
+    el.addEventListener("scroll", check)
+    return () => { observer.disconnect(); el.removeEventListener("scroll", check) }
+  }, [])
+  const move = (direction: number) => {
+    const el = ref.current!
+    el.scrollBy({ left: direction * Math.max(90, el.clientWidth - 64) })
+  }
+  const arrow = "grid h-8 w-6 shrink-0 place-items-center rounded text-primary hover:bg-accent disabled:text-muted-foreground/40"
+  return <div className="flex min-w-0 flex-1 items-center">
+    {overflow && <button aria-label="前一组格式" disabled={start} className={arrow} onMouseDown={e => e.preventDefault()} onClick={() => move(-1)}><ChevronLeft size={16}/></button>}
+    <div ref={ref} className="note-formatting min-w-0 flex-1 overflow-x-auto" role="group" aria-label="文字格式">
+      <div className="flex w-max items-center gap-0.5">{children}</div>
+    </div>
+    {overflow && <button aria-label="后一组格式" disabled={end} className={arrow} onMouseDown={e => e.preventDefault()} onClick={() => move(1)}><ChevronRight size={16}/></button>}
+  </div>
+}
+
+export function Toolbar({ editor, size }: { editor: Ed; size: number }) {
   const [, force] = useState(0)
   // 只在块类型或格式变化时刷新整排按钮。普通打字只移动光标。
   useEffect(() => {
@@ -182,10 +216,10 @@ export function Toolbar({ editor }: { editor: Ed }) {
   }
 
   return (
-    <div className="flex items-center gap-0.5">
+    <FormatStrip>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" className="w-[5.5rem] justify-between px-2 font-normal" onMouseDown={(e) => e.preventDefault()}>
+          <Button variant="ghost" size="sm" className="w-[5rem] justify-between px-2 font-normal" onMouseDown={(e) => e.preventDefault()}>
             {current.label}
             <ChevronDown className="size-3.5 text-muted-foreground" />
           </Button>
@@ -210,7 +244,7 @@ export function Toolbar({ editor }: { editor: Ed }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-28">
           <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">字号</DropdownMenuLabel>
-          <DropdownMenuItem onClick={() => applyStyle("fontSize", null)}>默认（18）</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => applyStyle("fontSize", null)}>默认（{size}）</DropdownMenuItem>
           {FONT_SIZES.map((size) => (
             <DropdownMenuItem key={size} onClick={() => applyStyle("fontSize", size)} className={cn(styles.fontSize === size && "bg-accent")}>
               <span className="tabular-nums">{parseInt(size)}</span>
@@ -233,6 +267,7 @@ export function Toolbar({ editor }: { editor: Ed }) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+      <span className="mx-1.5 h-4 w-px bg-border" />
       <IconButton label="加粗" active={!!styles.bold} onClick={() => applyStyle("bold", true)}><Bold className="size-4" /></IconButton>
       <IconButton label="斜体" active={!!styles.italic} onClick={() => applyStyle("italic", true)}><Italic className="size-4" /></IconButton>
       <IconButton label="下划线" active={!!styles.underline} onClick={() => applyStyle("underline", true)}><Underline className="size-4" /></IconButton>
@@ -270,13 +305,15 @@ export function Toolbar({ editor }: { editor: Ed }) {
         </DropdownMenuContent>
       </DropdownMenu>
       <IconButton label="清除格式" onClick={clearFormats}><RemoveFormatting className="size-4" /></IconButton>
+      <span className="mx-1.5 h-4 w-px bg-border" />
       <IconButton label="项目列表" active={block?.type === "bulletListItem"} onClick={() => setListType("bulletListItem")}><List className="size-4" /></IconButton>
       <IconButton label="编号列表" active={block?.type === "numberedListItem"} onClick={() => setListType("numberedListItem")}><ListOrdered className="size-4" /></IconButton>
       <IconButton label="待办" active={block?.type === "checkListItem"} onClick={() => setListType("checkListItem")}><ListChecks className="size-4" /></IconButton>
       <IconButton label="引用" active={block?.type === "quote"} onClick={() => setListType("quote")}><Quote className="size-4" /></IconButton>
       <IconButton label="代码块" active={block?.type === "codeBlock"} onClick={() => setListType("codeBlock")}><Code2 className="size-4" /></IconButton>
+      <span className="mx-1.5 h-4 w-px bg-border" />
       <IconButton label="撤销" onClick={() => editor.undo()}><Undo2 className="size-4" /></IconButton>
       <IconButton label="重做" onClick={() => editor.redo()}><Redo2 className="size-4" /></IconButton>
-    </div>
+    </FormatStrip>
   )
 }

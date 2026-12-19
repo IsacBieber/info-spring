@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { FolderOpen } from "lucide-react"
 import { toast } from "sonner"
+import { PaperSettings } from "@/components/PaperSettings"
 import { DirPicker } from "@/components/DirPicker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -59,16 +60,25 @@ export function Settings() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8 md:px-8">
+    <div className="spring-enter mx-auto max-w-[820px] px-4 py-8 md:px-8 md:py-10">
       <PageHeader title="设置" />
-      <div className="space-y-4">
-        <Section title="库" bodyClassName="divide-y">
-          <div className="space-y-2 px-4 py-3">
+      <div className="space-y-5">
+        <Section title="外观" bodyClassName="divide-y">
+          <Row label="主题" hint="切换整个应用的配色">
+            <div className="w-full sm:w-auto"><ThemeSwitch /></div>
+          </Row>
+          <div className="px-5 py-5">
+            <h3 className="mb-4 font-medium">笔记排版</h3>
+            <PaperSettings preview/>
+          </div>
+        </Section>
+        <Section title="知识库" bodyClassName="divide-y">
+          <div className="space-y-2 px-5 py-4 [overflow-wrap:anywhere]">
             <label htmlFor="library-path" className="font-medium">位置</label>
             <div className="text-meta text-muted-foreground">
               一个库可以放任意多棵树。{current !== "" ? `当前库：${current}。` : ""}选定后重启服务生效。
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <Input
                 id="library-path"
                 value={draft}
@@ -91,11 +101,6 @@ export function Settings() {
             <Button variant="outline" size="sm" disabled={backingUp} onClick={() => void backup()}>{backingUp ? "备份中…" : "立即备份"}</Button>
           </Row>
         </Section>
-        <Section title="外观" bodyClassName="divide-y">
-          <Row label="主题" hint="跟随系统、浅色或深色">
-            <div className="w-36"><ThemeSwitch /></div>
-          </Row>
-        </Section>
       </div>
       <DirPicker open={picker} initialPath={draft.trim() === "" ? undefined : draft.trim()} onOpenChange={setPicker} onPick={setDraft} />
     </div>
@@ -104,7 +109,7 @@ export function Settings() {
 
 function Row({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 [overflow-wrap:anywhere]">
       <div>
         <div className="font-medium">{label}</div>
         <div className="text-meta text-muted-foreground">{hint}</div>

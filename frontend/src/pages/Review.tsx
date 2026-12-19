@@ -105,7 +105,7 @@ export function Review() {
 
   return <div data-view="review" className="spring-enter flex h-full min-h-0 flex-col bg-card">
     <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b px-3 py-2 md:gap-x-4 md:px-6">
-      <h1 className="text-heading font-semibold">评审</h1>
+      <h1 className="text-[20px] font-semibold leading-7">评审</h1>
       <span className="text-meta text-muted-foreground" aria-live="polite">待定 {pending.length} 条</span>
       {keyCount > 0 && <button aria-pressed={filter === "关键改动"} className={cn("rounded-md px-2 py-1 text-meta font-medium", filter === "关键改动" ? "bg-primary text-primary-foreground" : "bg-warning-soft text-warning")}
         title="切换关键改动筛选" onClick={() => {
@@ -128,8 +128,8 @@ export function Review() {
         <div className="shrink-0 border-b px-3 pb-3 pt-2">
           <div className="mb-2 flex justify-between gap-1">
             {tabs.map(key => <button key={key} aria-pressed={key === tab} onClick={() => switchTo(key)}
-              className={cn("flex items-center gap-1 rounded-md px-2 py-1.5 text-list transition-colors", key === tab ? "bg-card font-semibold text-primary shadow-xs" : "text-muted-foreground hover:bg-muted")}>
-              {key}<span className="text-xs tabular-nums">{buckets[key].length}</span>
+              className={cn("flex min-w-0 items-center gap-1 rounded-md px-2 py-1.5 text-list transition-colors", key === tab ? "bg-card font-semibold text-primary shadow-xs" : "text-muted-foreground hover:bg-muted")}>
+              {key}<span className="text-[13px] tabular-nums">{buckets[key].length}</span>
             </button>)}
           </div>
           <div className="flex items-center gap-1.5">

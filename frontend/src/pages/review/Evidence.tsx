@@ -52,13 +52,13 @@ export function Evidence({ p }: { p: Proposal }) {
       setSources(data.sources)
     } catch { setError(true) }
   }
-  return <div className="space-y-5 text-[15px] [overflow-wrap:anywhere]">
-    {p.reason && <section><h3 className="mb-1.5 text-list font-semibold">建议理由</h3>
+  return <div className="space-y-5 text-body [overflow-wrap:anywhere]">
+    {p.reason && <section><h3 className="mb-1.5 text-body font-semibold">建议理由</h3>
       <p className="whitespace-pre-wrap leading-relaxed">{p.reason}</p>
     </section>}
     <section>
       <div className="mb-2 flex items-center gap-2">
-        <Quote size={15} className="text-primary" /><h3 className="text-list font-semibold">引用依据</h3>
+        <Quote size={15} className="text-primary" /><h3 className="text-body font-semibold">引用依据</h3>
         {p.cites.length > 0 && <button aria-expanded={opened} onClick={() => void toggle()} className="ml-auto text-meta text-primary hover:underline">
           {opened ? "收起原文" : "核对原文"}</button>}
       </div>

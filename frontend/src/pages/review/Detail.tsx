@@ -98,7 +98,7 @@ export function Detail({ p, actions, model, index, count, back, step, jump, defe
             <span className="review-tag" data-group={p.group}>{p.group}</span>
             {!open && <span>{status}</span>}<span>{p.target_title || title(p.target)}</span>
           </div>
-          <h2 className="mt-2 text-[21px] font-semibold leading-snug">{p.summary}</h2>
+          <h2 className="mt-2 text-[clamp(21px,3.6cqw,25px)] font-semibold leading-snug">{p.summary}</h2>
         </div>
         {p.status === "需重新检查" && <p className="text-list text-warning">记录已有新版本，下次复核需要重新检查。</p>}
         {p.status === "已失效（依赖被拒）" && <p className="text-list text-warning">前置建议已被拒绝，这条建议随之失效。</p>}
@@ -118,7 +118,7 @@ export function Detail({ p, actions, model, index, count, back, step, jump, defe
         </div>}
         <Compare p={p} split={split} onSplit={setSplit}/>
         {edit && open && <div>
-          <label htmlFor="review-edit" className="mb-2 block text-list font-semibold">修改建议文字</label>
+          <label htmlFor="review-edit" className="mb-2 block text-body font-semibold">修改建议文字</label>
           <Textarea id="review-edit" autoFocus value={text} onChange={e => setText(e.target.value)} className="min-h-32 text-body" />
         </div>}
         <Evidence p={p}/>

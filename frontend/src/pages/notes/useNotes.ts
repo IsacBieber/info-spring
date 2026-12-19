@@ -1,5 +1,7 @@
 import { toast } from "sonner"
 import type { Folder } from "@/data/types"
+import { seedNote, hasLocalDraft } from "@/lib/noteSessions"
+import type { NoteDraft } from "@/lib/noteSave"
 import { op, reasonOf } from "@/lib/api"
 import { useData } from "@/state/data"
 import { useUi } from "@/state/ui"
@@ -37,7 +39,7 @@ export function folderAndDescendants(folders: Folder[], id: string): Set<string>
 // “选中的文件夹”决定新建放在哪：点文件夹选中它；打开笔记时选中笔记所在的文件夹；什么都没选就是最上级。
 export function useNotes() {
   const { notes, folders, refresh } = useData()
-  const { currentNote, setCurrentNote, noteFolder, setNoteFolder, notebook } = useUi()
+  const { currentNote, setCurrentNote, noteFolder, setNoteFolder, notebook, setDrawerOpen } = useUi()
   const note = notes.find((n) => n.id === currentNote)
   const target = noteFolder !== null && folders.some((f) => f.id === noteFolder) ? noteFolder : null
 
@@ -56,12 +58,23 @@ export function useNotes() {
     const opened = notes.find((n) => n.id === id)
     if (opened) setNoteFolder(opened.folderId)
   }
-  const create = async (folderId: string | null = target) => {
-    const created = await run("note_create", { folder_id: folderId ?? "", title: "" })
-    if (created) {
-      setCurrentNote(created.id)
-      setNoteFolder(folderId)
-    }
+  const create = async (folderId: string | null = target, draft?: NoteDraft) => {
+    const result = await op<{ id: string }>("note_create", { folder_id: folderId ?? "", title: draft?.title ?? "" })
+    if (!result.ok) { toast.error(reasonOf(result)); return false }
+    const { id } = result.result
+    if (draft?.blocks.length) await seedNote(id, draft.title, draft.blocks)
+    await refresh()
+    setCurrentNote(id)
+    setNoteFolder(folderId)
+    return true
+  }
+  const show = (view: "all" | "tasks" | "trash") => {
+    setDrawerOpen(false)
+    notebook.setView(view)
+  }
+  const compose = (mode: "templates" | "import" | "copy") => {
+    setDrawerOpen(false)
+    notebook.setComposer(mode)
   }
   const createFolder = async (parent: string | null = target) => {
     const created = await run("folder_create", { name: "新文件夹", parent_id: parent })
@@ -82,15 +95,22 @@ export function useNotes() {
   const moveNote = async (noteId: string, folderId: string | null) => {
     if (await run("note_move", { note_id: noteId, folder_id: folderId ?? "" })) toast.success(`已移到“${folderLabel(folders, folderId)}”`)
   }
+  const restore = async (noteId: string) => {
+    if (!await run("note_trash", { note_id: noteId, restore: true })) return false
+    toast.success("已恢复笔记")
+    return true
+  }
   const trashNote = async (noteId: string) => {
+    const item = notes.find(n => n.id === noteId)
+    if (!item || hasLocalDraft(noteId, item.rev)) { toast.error("请先保存当前修改，再移到回收站"); return }
     if (await run("note_trash", { note_id: noteId })) {
       notebook.close(noteId)
-      toast("已移到回收站")
+      toast("已移到回收站", { action: { label: "撤销", onClick: () => { void restore(noteId) } } })
     }
   }
 
   return {
     notes, folders, note, target, selectFolder: setNoteFolder,
-    open, create, createFolder, renameFolder, moveFolder, deleteFolder, moveNote, trashNote,
+    open, show, compose, restore, create, createFolder, renameFolder, moveFolder, deleteFolder, moveNote, trashNote,
   }
 }

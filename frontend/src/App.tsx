@@ -58,14 +58,14 @@ export default function App() {
         aria-current={active ? "page" : undefined}
         title={rail ? p.label : undefined}
         className={cn(
-          "relative flex h-10 items-center gap-3 rounded-lg px-[11px] text-[15px] font-medium transition-colors",
-          active ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-card hover:text-foreground",
+          "relative flex h-11 items-center gap-3 rounded-lg px-[10px] text-[16px] font-medium transition-colors",
+          active ? "bg-card text-accent-foreground shadow-xs ring-1 ring-inset ring-border/60" : "text-muted-foreground hover:bg-card hover:text-foreground",
         )}
       >
-        <Icon className="size-[18px] shrink-0" />
+        <Icon className="size-5 shrink-0" />
         {label(p.label)}
         {count > 0 && (
-          <span className={cn("absolute rounded-full bg-destructive px-1.5 text-badge leading-[18px] text-white tabular-nums transition-all dark:text-black", GLIDE, rail ? "top-0 right-0" : "top-[9px] right-2")}>
+          <span className={cn("absolute rounded-full bg-destructive px-1.5 text-badge leading-[18px] text-white tabular-nums transition-all dark:text-black", GLIDE, rail ? "top-0 right-0" : "top-[12px] right-2.5")}>
             {count}
           </span>
         )}
@@ -80,13 +80,13 @@ export default function App() {
       {!writing && <aside className={cn("hidden shrink-0 flex-col gap-1.5 overflow-hidden border-r bg-sidebar px-3 pb-3 transition-[width] md:flex", GLIDE)} style={{ width: rail ? 64 : 206 }}>
         <div className={cn("-mx-3 mb-2 flex items-center gap-2 px-3", BAR)}>
           <button onClick={toggle} aria-label={rail ? "展开侧栏" : "收起侧栏"} title={rail ? "展开侧栏" : "收起侧栏"} className="group relative grid size-10 shrink-0 place-items-center rounded-md hover:bg-accent">
-            <img src={icon} alt="" className="size-7 group-hover:hidden" />
+            <img src={icon} alt="" className="size-[30px] group-hover:hidden" />
             {rail ? <PanelLeftOpen className="hidden size-4 group-hover:block"/> : <PanelLeftClose className="hidden size-4 group-hover:block"/>}
           </button>
-          <span className={cn("overflow-hidden whitespace-nowrap text-[17px] font-semibold tracking-tight transition-opacity", GLIDE, rail ? "opacity-0" : "opacity-100")}>Info Spring</span>
+          <span className={cn("overflow-hidden whitespace-nowrap text-[19px] font-semibold tracking-tight transition-opacity", GLIDE, rail ? "opacity-0" : "opacity-100")}>Info Spring</span>
         </div>
-        <button onClick={() => setSearchOpen(true)} aria-label="搜索" title="搜索 (Ctrl+K)" className="mb-2 flex h-9 shrink-0 items-center gap-3 rounded-lg border bg-card px-[11px] text-list text-muted-foreground shadow-xs hover:border-primary/40">
-          <Search className="size-4 shrink-0" />
+        <button onClick={() => setSearchOpen(true)} aria-label="搜索" title="搜索 (Ctrl+K)" className="mb-2 flex h-10 shrink-0 items-center gap-3 rounded-lg border bg-card px-[11px] text-list text-muted-foreground shadow-xs hover:border-primary/50">
+          <Search className="size-[17px] shrink-0" />
           {label("搜索")}
           {!rail && <kbd className="ml-auto whitespace-nowrap">Ctrl K</kbd>}
         </button>
