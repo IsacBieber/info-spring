@@ -159,6 +159,17 @@
 .note-workspace { container: notebook / inline-size; }
 .note-scroll { container: paper / inline-size; overscroll-behavior: contain; }
 .note-panel { width: 240px; }
+@keyframes note-panel-in {
+  from { width: 0; opacity: 0; }
+  to { width: 240px; opacity: 1; }
+}
+@keyframes note-panel-drawer-in {
+  from { transform: translateX(100%); opacity: 0.5; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .note-panel { animation: note-panel-in 200ms cubic-bezier(.22,.75,.3,1) both; }
+}
 .note-scrim { display: none; }
 .note-tabs, .note-tools > div { scrollbar-width: none; }
 .note-tools svg { flex-shrink: 0; }
@@ -180,7 +191,7 @@
 .note-paper .bn-editor a[href^="#spring/"]:hover { text-decoration: underline; text-underline-offset: 3px; }
 .note-paper .bn-editor .note-folded { display: none !important; }
 @container notebook (max-width: 839px) {
-  .note-panel { position: absolute; z-index: 11; right: 0; top: 0; bottom: 0; width: min(300px,88%); box-shadow: -4px 0 24px rgb(0 0 0 / 12%); }
+  .note-panel { position: absolute; z-index: 11; right: 0; top: 0; bottom: 0; width: min(300px,88%); box-shadow: -4px 0 24px rgb(0 0 0 / 12%); animation-name: note-panel-drawer-in; }
   .note-scrim { display: block; }
 }
 @container notebook (max-width: 610px) {

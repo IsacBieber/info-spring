@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
 import {
-  ALargeSmall, Bold, ChevronDown, Highlighter, Italic, List, ListChecks, ListOrdered, Redo2, Strikethrough, Type, Underline, Undo2,
+  ALargeSmall, Baseline, Bold, ChevronDown, Code2, Highlighter, Italic, List, ListChecks, ListOrdered, Quote, Redo2, RemoveFormatting, Strikethrough, Type, Underline, Undo2,
 } from "lucide-react"
 import type { BlockNoteEditor } from "@blocknote/core"
 import { Button } from "@/components/ui/button"
@@ -47,7 +47,17 @@ const HIGHLIGHTS = [
   { name: "purple", label: "紫" },
 ]
 
-type StyleKey = "bold" | "italic" | "underline" | "strike" | "fontSize" | "fontFamily" | "backgroundColor"
+const TEXT_COLORS = [
+  { name: "gray", label: "灰", css: "#6b6a66" },
+  { name: "red", label: "红", css: "#b3402f" },
+  { name: "orange", label: "橙", css: "#b85d31" },
+  { name: "green", label: "绿", css: "#3f7a52" },
+  { name: "blue", label: "蓝", css: "#31579a" },
+  { name: "purple", label: "紫", css: "#6b4c9a" },
+]
+const CLEARABLE_STYLES = ["bold", "italic", "underline", "strike", "code", "textColor", "backgroundColor", "fontSize", "fontFamily"] as const
+
+type StyleKey = "bold" | "italic" | "underline" | "strike" | "fontSize" | "fontFamily" | "backgroundColor" | "textColor"
 
 export function Toolbar({ editor }: { editor: Ed }) {
   const [, force] = useState(0)
@@ -98,10 +108,34 @@ export function Toolbar({ editor }: { editor: Ed }) {
     editor.updateBlock(block, t.type === "heading" ? { type: "heading", props: { level: t.level } } : { type: "paragraph" })
     editor.focus()
   }
-  const setListType = (type: "bulletListItem" | "numberedListItem" | "checkListItem") => {
+  const setListType = (type: "bulletListItem" | "numberedListItem" | "checkListItem" | "quote" | "codeBlock") => {
     if (!block) return
     editor.updateBlock(block, { type: block.type === type ? "paragraph" : type })
     editor.focus()
+  }
+  const clearFormats = () => {
+    try {
+      const schemaMarks = editor.prosemirrorState.schema.marks
+      if (!editor.prosemirrorState.selection.empty) {
+        editor.transact((tr) => {
+          for (const key of CLEARABLE_STYLES) {
+            const mark = schemaMarks[key]
+            if (mark) tr.removeMark(tr.selection.from, tr.selection.to, mark)
+          }
+        })
+      } else {
+        const drop = new Set<string>(CLEARABLE_STYLES)
+        const base = (editor.prosemirrorState.storedMarks ?? []).filter((m) => !drop.has(m.type.name))
+        editor.transact((tr) => {
+          tr.setStoredMarks(base)
+          tr.setMeta("addToHistory", false)
+        })
+      }
+      editor.focus()
+    } catch {
+      // 忽略当前选区不支持的标记清理
+    }
+    force((x) => x + 1)
   }
   // 样式应用：有选中文字就作用在选区上；光标在空段落就先记成“待用样式”（stored marks），下一个字生效。
   const applyStyle = (key: StyleKey, next: string | boolean | null) => {
@@ -219,9 +253,28 @@ export function Toolbar({ editor }: { editor: Ed }) {
           <DropdownMenuItem onClick={() => applyStyle("backgroundColor", null)}>清除高亮</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" className={cn("size-8 text-muted-foreground hover:text-foreground", styles.textColor && "bg-accent text-foreground")} aria-label="文字颜色" title="文字颜色" onMouseDown={(e) => e.preventDefault()}>
+            <Baseline className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">文字颜色</DropdownMenuLabel>
+          <div className="flex gap-1.5 px-2 pb-2">
+            {TEXT_COLORS.map((c) => (
+              <button key={c.name} className="size-6 rounded-md border" style={{ background: c.css }} aria-label={`${c.label}色文字`} title={`${c.label}色`} onMouseDown={(e) => e.preventDefault()} onClick={() => applyStyle("textColor", c.name)} />
+            ))}
+          </div>
+          <DropdownMenuItem onClick={() => applyStyle("textColor", null)}>恢复默认颜色</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <IconButton label="清除格式" onClick={clearFormats}><RemoveFormatting className="size-4" /></IconButton>
       <IconButton label="项目列表" active={block?.type === "bulletListItem"} onClick={() => setListType("bulletListItem")}><List className="size-4" /></IconButton>
       <IconButton label="编号列表" active={block?.type === "numberedListItem"} onClick={() => setListType("numberedListItem")}><ListOrdered className="size-4" /></IconButton>
       <IconButton label="待办" active={block?.type === "checkListItem"} onClick={() => setListType("checkListItem")}><ListChecks className="size-4" /></IconButton>
+      <IconButton label="引用" active={block?.type === "quote"} onClick={() => setListType("quote")}><Quote className="size-4" /></IconButton>
+      <IconButton label="代码块" active={block?.type === "codeBlock"} onClick={() => setListType("codeBlock")}><Code2 className="size-4" /></IconButton>
       <IconButton label="撤销" onClick={() => editor.undo()}><Undo2 className="size-4" /></IconButton>
       <IconButton label="重做" onClick={() => editor.redo()}><Redo2 className="size-4" /></IconButton>
     </div>

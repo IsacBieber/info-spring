@@ -13,7 +13,9 @@ import type { PartialBlock } from "@blocknote/core"
 import "@blocknote/core/fonts/inter.css"
 import "@blocknote/mantine/style.css"
 import { toast } from "sonner"
-import { BookOpen, FileCode2, Link2, ListTree, Maximize2, Minimize2, Network, Star } from "lucide-react"
+import { BookOpen, Copy, Download, FileCode2, Link2, ListTree, Maximize2, Minimize2, Network, Star } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Toolbar, IconButton, type Ed } from "./Toolbar"
 import { NotePanel, type Panel } from "./NotePanel"
 import { InsertDialog, type InsertMode } from "./InsertDialog"
@@ -172,6 +174,37 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
     setFolded(new Set())
   }
 
+  const readMins = Math.max(1, Math.round(info.chars / 350))
+  async function buildMarkdown() {
+    const body = await editor.blocksToMarkdownLossy(editor.document)
+    const head = latest.current.trim() ? `# ${latest.current.trim()}\n\n` : ""
+    return head + body
+  }
+  async function copyMarkdown() {
+    try {
+      await navigator.clipboard.writeText(await buildMarkdown())
+      toast.success("已复制为 Markdown")
+    } catch {
+      toast.error("复制失败，请检查剪贴板权限")
+    }
+  }
+  async function exportMarkdown() {
+    try {
+      const md = await buildMarkdown()
+      const name = (latest.current.trim() || "未命名笔记").replace(/[\\/:*?"<>|]/g, "_")
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `${name}.md`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${name}.md`)
+    } catch {
+      toast.error("导出失败")
+    }
+  }
+
   return <>
     <div className="note-tools flex h-11 shrink-0 items-center gap-1 border-b px-2">
       {reading ? <div className="flex min-w-0 flex-1 items-center gap-2 pl-2 text-meta text-muted-foreground"><BookOpen size={15}/>
@@ -182,6 +215,17 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
         <div className="flex items-center border-l pl-1">
           <IconButton label="插入 Markdown" onClick={() => setDialog("markdown")}><FileCode2 size={16}/></IconButton>
           <IconButton label="引用笔记或记录" onClick={() => setDialog("link")}><Link2 size={16}/></IconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground hover:text-foreground" aria-label="复制或导出 Markdown" title="复制或导出 Markdown" onMouseDown={e => e.preventDefault()}>
+                <Download size={15}/>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => void copyMarkdown()}><Copy className="size-4"/>复制为 Markdown</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void exportMarkdown()}><Download className="size-4"/>导出 .md 文件</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </>}
       {!writing && <>
@@ -279,7 +323,7 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
         toggle={toggle} top={scroller} jump={jump} follow={follow}/>}
     </div>
     <footer className="flex min-h-9 shrink-0 flex-wrap items-center justify-center gap-x-3 border-t bg-card px-3 py-1 text-meta text-muted-foreground">
-      <span className="tabular-nums">{info.chars} 字</span>
+      <span className="tabular-nums">{info.chars} 字 · 约 {readMins} 分钟</span>
       <span className={cn((status.state === "conflict" || status.state === "error") && "text-destructive")}>
         {status.state === "saved" ? "已保存" : status.state === "saving" ? "正在保存…" : status.state === "conflict" ? "版本冲突，请先复制当前修改" : "没保存 · " + status.reason}
       </span>

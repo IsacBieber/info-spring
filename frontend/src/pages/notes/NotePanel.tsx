@@ -52,7 +52,7 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
   }
   return <>
     <button className="note-scrim absolute inset-0 z-10 bg-black/15" aria-label="关闭侧面板" onClick={() => setMode(null)}/>
-    <aside className="note-panel spring-enter flex min-h-0 shrink-0 flex-col border-l bg-background" aria-label="笔记辅助面板">
+    <aside className="note-panel flex min-h-0 shrink-0 flex-col overflow-hidden border-l bg-background" aria-label="笔记辅助面板">
       <div className="flex shrink-0 items-center gap-1 px-3 py-3">
         {(["outline", "links"] as const).map((tab,i) => <button key={tab} aria-pressed={tab === mode} onClick={() => setMode(tab)}
           className={cn("flex items-center gap-1.5 rounded-md px-2 py-1 text-meta", tab === mode ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:bg-muted")}>

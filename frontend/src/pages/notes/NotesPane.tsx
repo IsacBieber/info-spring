@@ -103,7 +103,7 @@ export function NotesPane() {
         </Button>
         <label className="flex items-center gap-2 rounded-md border border-transparent px-2.5 text-muted-foreground focus-within:border-ring focus-within:bg-card">
           <Search size={15}/>
-          <input className="h-8 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选标题和正文" value={query} onChange={e => setQuery(e.target.value)}/>
+          <input className="h-8 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选标题和正文" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery("") } }}/>
           {query && <button aria-label="清空筛选" onClick={() => setQuery("")}><X size={14}/></button>}
         </label>
       </div>
