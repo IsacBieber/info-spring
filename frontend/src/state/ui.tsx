@@ -1,14 +1,20 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useState, type ReactNode, type Dispatch, type SetStateAction } from "react"
 import { useData } from "./data"
 import { useNotebook } from "@/lib/notebook"
 import type { PageId } from "@/app/pages"
+import type { Hit } from "@/lib/search"
 
 export type LibraryView = "tree" | "graph"
+type SearchRequest = { notes?: string } | null
 
 // 界面状态：当前页面、各页目录开合、资料页的视图与中心、当前打开的笔记。与数据无关。
 type Ui = {
   page: PageId
-  go: (page: PageId, recordId?: string) => void
+  search: SearchRequest
+  setSearch: Dispatch<SetStateAction<SearchRequest>>
+  go: (page: PageId, recordId?: string, hit?: Hit) => void
+  recordHit?: Hit
+  setRecordHit: (hit?: Hit) => void
   // 某页的目录栏是否展开（没设置过则用该页的默认值）
   isPaneOpen: (page: PageId) => boolean
   setPaneOpen: (page: PageId, open: boolean) => void
@@ -37,9 +43,11 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
 }) {
   const fromHash = pageIds.find((p) => p === location.hash.slice(1))
   const [page, setPage] = useState<PageId>(fromHash ?? pageIds[0])
+  const [search, setSearch] = useState<SearchRequest>(null)
   const [paneOpen, setPaneOpenMap] = useState<Partial<Record<PageId, boolean>>>({})
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [currentRecord, setCurrentRecord] = useState("")
+  const [recordHit, setRecordHit] = useState<Hit>()
   const [libraryView, setLibraryView] = useState<LibraryView>("tree")
   const [focus, setFocus] = useState<string | null>(null)
   const { notes, loaded } = useData()
@@ -53,10 +61,11 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
     if (!currentNote && loaded) setWriting(false)
   }, [currentFolder, currentNote, loaded, setWriting])
 
-  const go = (p: PageId, recordId?: string) => {
+  const go = (p: PageId, recordId?: string, hit?: Hit) => {
     if (page === "review" && p !== page && document.querySelector('[data-review-dirty="true"]') &&
       !window.confirm("有尚未提交的修改或意见，放弃后离开评审吗？")) return
     if (p !== "notes") setWriting(false)
+    setRecordHit(p === "library" ? hit : undefined)
     setPage(p)
     setDrawerOpen(false)
     if (recordId) {
@@ -71,13 +80,18 @@ export function UiProvider({ pageIds, paneDefaults, children }: {
 
   const value: Ui = {
     page,
+    search,
+    setSearch,
     go,
     isPaneOpen: (p) => paneOpen[p] ?? paneDefaults[p] ?? false,
     setPaneOpen: (p, open) => setPaneOpenMap((m) => ({ ...m, [p]: open })),
     drawerOpen,
     setDrawerOpen,
     currentRecord,
+    recordHit,
+    setRecordHit,
     openRecord: (id) => {
+      setRecordHit(undefined)
       setCurrentRecord(id)
       setDrawerOpen(false)
     },

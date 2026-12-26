@@ -10,6 +10,7 @@ import type { StoredEvent } from "../../../shared/schema/events";
 import { findQuote } from "../../../shared/text";
 import { DIRECTIONS, effectsForCell, matrixRowForEvent } from "./matrix";
 import { updateEvidence } from "./evidence";
+import { trackTextChange } from "./text-changes";
 import { indexedForm, reindex, type IndexedForm, type KeyPoint, type LibraryState, type RecordState, type Relation } from "./state";
 
 function must(state: LibraryState, recordId: string): RecordState {
@@ -522,7 +523,7 @@ export function apply(state: LibraryState, event: TypedEvent, checks?: RevisionC
       break;
     }
     case "note_created":
-      state.notes.set(event.payload.note_id, { id: event.payload.note_id, folder: event.payload.folder_id, title: event.payload.title, blocks: [], rev: 0, trashed: false });
+      state.notes.set(event.payload.note_id, { id: event.payload.note_id, folder: event.payload.folder_id, title: event.payload.title, blocks: [], rev: 0, savedAt: event.at, trashed: false });
       break;
     case "note_saved": {
       const note = state.notes.get(event.payload.note_id);
@@ -530,6 +531,7 @@ export function apply(state: LibraryState, event: TypedEvent, checks?: RevisionC
         note.blocks = event.payload.blocks;
         if (event.payload.title !== undefined) note.title = event.payload.title;
         note.rev += 1;
+        note.savedAt = event.at;
       }
       break;
     }
@@ -557,4 +559,5 @@ export function apply(state: LibraryState, event: TypedEvent, checks?: RevisionC
   else markReviewTodo(state, event, centers, withdrawn);
   if (evidenceChanged.size > 0) updateEvidence(state, evidenceChanged);
   state.seq = seq;
+  trackTextChange(state, event);
 }

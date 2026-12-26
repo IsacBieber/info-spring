@@ -25,7 +25,7 @@ export type Relation = { id: string; from: string; to: string; type: "supports" 
 
 export type HistoryEntry = { at: string; what: string; by: string; note?: string }
 
-export type Note = { id: string; title: string; updated: string; folderId: string | null; blocks: unknown[]; rev: number }
+export type Note = { id: string; title: string; updated: string; savedAt?: string; folderId: string | null; blocks: unknown[]; rev: number }
 
 export type Folder = { id: string; name: string; parent: string | null }
 

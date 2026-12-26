@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react"
+import { useRef, useState, type DragEvent, type ReactNode } from "react"
 import { ChevronRight, FilePlus, Folder as FolderIcon, FolderPlus, MoreHorizontal, Pencil, Star, FileText, Trash2 } from "lucide-react"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
   DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { useNotebook } from "@/lib/notebook"
+import { useNoteNameInput } from "@/lib/noteComposition"
 import type { Folder, Note } from "@/data/types"
 import { cn } from "@/lib/utils"
 import { folderAndDescendants, folderLabel } from "@/pages/notes/useNotes"
@@ -208,12 +209,8 @@ function MoveToMenu({ folders, exclude, current, onPick }: { folders: Folder[]; 
 // 改名：回车或离开输入框时保存，Esc 放弃
 function FolderName({ folder, onDone }: { folder: Folder; onDone: (name: string | null) => void }) {
   const [name, setName] = useState(folder.name)
-  const input = useRef<HTMLInputElement>(null)
+  const { ref, choosing } = useNoteNameInput(setName)
   const done = useRef(false) // 回车后输入框卸载还会触发一次失焦，只算第一次
-  useEffect(() => {
-    input.current?.focus()
-    input.current?.select()
-  }, [])
   const finish = (save: boolean) => {
     if (done.current) return
     done.current = true
@@ -222,11 +219,13 @@ function FolderName({ folder, onDone }: { folder: Folder; onDone: (name: string 
   }
   return (
     <input
-      ref={input}
+      ref={ref}
+      autoFocus
+      onFocus={e => e.currentTarget.select()}
       aria-label="文件夹名称"
       value={name}
       onChange={(e) => setName(e.target.value)}
-      onBlur={() => finish(true)}
+      onBlur={() => finish(!choosing)}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.key === "Enter") finish(true)

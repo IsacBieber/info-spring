@@ -31,6 +31,7 @@ export interface WebNote {
   readonly folder_id: string;
   readonly blocks: unknown[];
   readonly rev: number;
+  readonly saved_at: string;
   readonly updated_at: string;
 }
 
@@ -75,7 +76,7 @@ export function snapshot(ctx: OpContext): WebSnapshot {
     folders: [...state.folders.values()].map((folder) => ({ id: folder.id, name: folder.name, parent: folder.parent })),
     notes: [...state.notes.values()]
       .filter((note) => !note.trashed)
-      .map((note) => ({ id: note.id, title: note.title, folder_id: note.folder, blocks: note.blocks, rev: note.rev, updated_at: noteTimes.get(note.id) ?? "" }))
+      .map((note) => ({ id: note.id, title: note.title, folder_id: note.folder, blocks: note.blocks, rev: note.rev, saved_at: note.savedAt ?? "", updated_at: noteTimes.get(note.id) ?? "" }))
       .sort((left, right) => (left.updated_at < right.updated_at ? 1 : left.updated_at > right.updated_at ? -1 : 0)),
     review: { proposals: proposals.map((view) => ({ ...view, decided: decisionOf(loaded, view.proposal_id) })), timeline: timeline(ctx, loaded, proposals) },
     archive: archive(ctx),
@@ -199,6 +200,13 @@ export function history(ctx: OpContext, input: { id: string }): { entries: Histo
 }
 
 /** 网页“原始记录”页：这条记录引用的原文全文。 */
+/** 原文可能还没有任何引用者，搜索命中时可以直接阅读。 */
+export function sourceById(ctx: OpContext, id: string) {
+  const source = ctx.library.state.sources.get(id);
+  if (!source) return { ok: false, error: { code: "NOT_FOUND", reason: "找不到这份原文" } };
+  return { id, kind: source.kind, locator: source.locator, text: source.text };
+}
+
 export function sources(ctx: OpContext, input: { id: string }): { sources: Array<{ source_id: string; kind: string; locator: string; text: string }> } {
   const record = ctx.library.state.records.get(input.id);
   const ids = [...new Set((record?.keyPoints ?? []).flatMap((keyPoint) => (keyPoint.cite === undefined ? [] : [keyPoint.cite.source_id])))];

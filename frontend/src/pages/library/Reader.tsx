@@ -10,6 +10,7 @@ import { shortTime, useData } from "@/state/data"
 import { useUi } from "@/state/ui"
 import { ExpandButton } from "@/components/PaneButtons"
 import { reference } from "@/lib/noteDocument"
+import { matchPassage } from "@/lib/search"
 import { useNotes } from "@/pages/notes/useNotes"
 import { Markdown } from "@/components/Markdown"
 
@@ -43,7 +44,7 @@ export function Reader() {
 function RecordReader({ r }: { r: RecordItem }) {
   const { d, noteLinks } = useData()
   const { notes, open: openNote } = useNotes()
-  const { openRecord, focus, setFocus, go } = useUi()
+  const { openRecord, focus, setFocus, go, recordHit, setRecordHit } = useUi()
   const backlinks = noteLinks.incoming.get(reference({ kind: "record", id: r.id })) ?? []
   const open = (id: string) => {
     if (focus && !d.ancestors(id).some((record) => record.id === focus)) setFocus(null)
@@ -61,6 +62,32 @@ function RecordReader({ r }: { r: RecordItem }) {
     setCite(null)
     top.current?.scrollIntoView({ block: "start" })
   }, [id])
+
+  useEffect(() => {
+    if (!recordHit || recordHit.id !== id) return
+    if (tab !== "content") { setTab("content"); return }
+    const frame = requestAnimationFrame(() => {
+      const area = top.current
+      if (!area) return
+      const score = matchPassage(recordHit)
+      let target: HTMLElement | undefined
+      let best = 0
+      if (recordHit.match !== "id" && recordHit.where !== "标题") {
+        for (const el of area.querySelectorAll<HTMLElement>("section p, [role=tabpanel] :is(li,p,h1,h2,h3,h4,pre,td)")) {
+          const value = score(el.textContent ?? "")
+          if (value > best) { best = value; target = el }
+        }
+      }
+      if (target) {
+        target.scrollIntoView({ block: "center" })
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          target.animate([{ backgroundColor: getComputedStyle(area).getPropertyValue("--accent") }, { backgroundColor: "transparent" }], 1700)
+        }
+      } else area.scrollIntoView({ block: "start" })
+      setRecordHit(undefined)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [id, recordHit, setRecordHit, tab])
 
   useEffect(() => {
     if (tab === "original" && cite) document.getElementById("cite-" + cite)?.scrollIntoView({ block: "center", behavior: "smooth" })

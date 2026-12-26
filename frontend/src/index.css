@@ -264,6 +264,13 @@
 }
 .note-paper .bn-editor a[href^="#spring/"]:hover { text-decoration: underline; text-underline-offset: 3px; }
 .note-paper .bn-editor .note-folded { display: none !important; }
+.note-save { margin-left: -8px; }
+.note-save:is([data-state=conflict],[data-state=error],[data-state=newer]) { margin-left: 0; }
+.note-save span time { color: var(--muted-foreground); }
+.note-save + span { padding-left: 12px; border-left: 1px solid var(--border); }
+@container notebook (max-width: 745px) {
+  .note-hint { display: none; }
+}
 @container notebook (max-width: 839px) {
   .note-panel { position: absolute; z-index: 11; right: 0; top: 0; bottom: 0; width: min(300px,88%); box-shadow: -4px 0 24px rgb(0 0 0 / 12%); animation-name: note-panel-drawer-in; }
   .note-scrim { display: block; }
@@ -277,7 +284,7 @@
   .hub-heading button[aria-label="模板与导入"] span { display: none; }
   .hub-views { gap: 16px; }
   .hub-views button { padding-inline: 0; gap: 5px; }
-  .note-hint { display: none; }
+  .note-minutes { display: none; }
   .note-titlebar { gap: 0; padding-inline: 6px; }
   .paper-trigger span, .note-titlebar [aria-label="笔记总览"] span { display: none; }
   .note-tools { padding-inline: 4px; }
@@ -384,4 +391,67 @@
 }
 .dark :is(.shadow-xs, .shadow-sm, .shadow-md, .shadow-lg, .shadow-xl) {
   --tw-shadow-color: rgb(0 0 0 / 28%);
+}
+
+/* 固定搜索框和范围选择，只有列表滚动，切换模式时输入位置不跳动。 */
+body:has(.spring-search) :is(.bn-side-menu, .bn-formatting-toolbar, .bn-suggestion-menu) { visibility: hidden }
+.spring-search {
+  top: max(8dvh, calc((100dvh - 644px) / 2));
+  translate: -50% 0;
+  max-height: min(644px, 84dvh);
+  border-radius: 16px;
+  box-shadow: 0 24px 88px rgb(10 11 20 / 22%), 0 3px 12px rgb(0 0 0 / 8%);
+}
+.spring-search [cmdk-root], .spring-search [cmdk-list], .spring-search > div { flex: 0 1 auto }
+.spring-search [cmdk-root] { height: auto }
+.spring-search:has(.search-source) { height: min(644px, 84dvh) }
+.spring-search:has(.search-source) > div { flex: 1 1 auto }
+.spring-search [data-slot=command-input-wrapper] {
+  flex-shrink: 0; height: 60px; padding: 0 54px 0 19px; gap: 12px; border-bottom: 0;
+}
+.spring-search [data-slot=command-input-wrapper] svg { width: 20px; height: 20px; opacity: 1; color: var(--primary) }
+.spring-search [cmdk-input] { min-width: 0; font-size: 18px; height: 100% }
+.spring-search [data-slot=dialog-close] { top: 16px; padding: 5px; border-radius: 6px }
+.spring-search [data-slot=dialog-close]:hover { background: var(--muted) }
+.search-filters, .search-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+}
+.search-filters { flex-wrap: wrap; padding: 0 16px 12px; border-bottom: 1px solid var(--border) }
+.search-filters [role=group] { display: flex; gap: 2px; font-size: 14px }
+.search-filters button { color: var(--muted-foreground); padding: 5px 12px; border-radius: 7px; font-weight: 500 }
+.search-filters button:hover { background: var(--muted); color: var(--foreground) }
+.search-filters button[aria-pressed=true] { color: var(--accent-foreground); background: var(--accent); font-weight: 600 }
+.search-filters [role=group]:last-child { background: var(--muted); padding: 3px; border-radius: 9px }
+.search-filters [role=group]:last-child button { padding: 3px 11px }
+.search-filters [role=group]:last-child [aria-pressed=true] { background: var(--card); color: var(--foreground); box-shadow: 0 1px 3px rgb(0 0 0 / 12%) }
+.spring-search [cmdk-group-heading] { font-size: 13px; margin-top: 4px }
+.spring-search [cmdk-item] { border-radius: 10px; padding: 9px 11px; font-size: 15px; cursor: pointer; gap: 11px }
+.spring-search .search-hit { padding: 12px; align-items: flex-start; color: var(--foreground) }
+.search-hit + .search-hit { margin-top: 2px }
+.search-icon { display: grid; place-items: center; color: var(--primary); margin-top: 3px }
+.spring-search .search-icon svg { color: inherit }
+.search-reason { flex-shrink: 0; font-size: 13px; color: var(--accent-foreground); font-weight: 500 }
+.search-reason[data-weak=true] { color: var(--muted-foreground) }
+.search-return { align-self: center; visibility: hidden }
+.search-hit[data-selected=true] .search-return { visibility: visible }
+.spring-search mark { border-radius: 3px; color: var(--foreground); background: var(--quote) }
+.search-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 9vh 1rem; text-align: center }
+.search-empty:not([role=alert]), .search-footer { color: var(--muted-foreground) }
+.search-footer { padding: 10px 18px; border-top: 1px solid var(--border); font-size: 13px; background: color-mix(in srgb, var(--muted) 50%, transparent) }
+@media(max-width: 560px) {
+  .spring-search { top: 5dvh; max-height: 90dvh; max-width: calc(100% - 16px) }
+  .spring-search [data-slot=command-input-wrapper] { height: 54px; padding-left: 13px; gap: 8px; padding-right: 42px }
+  .spring-search [cmdk-input] { font-size: 16px }
+  .search-filters { padding: 0 10px 8px }
+  .search-filters button, .search-filters [role=group]:last-child button { padding-inline: 8px }
+  .spring-search .search-hit { padding: 10px 7px; gap: 7px }
+  .search-return { display: none }
+  .search-footer { padding: 9px 14px }
+}
+@media(max-height: 440px) {
+  .spring-search { top: 2dvh; max-height: 96dvh }
+  .spring-search [data-slot=command-input-wrapper] { height: 46px }
+  .spring-search [data-slot=dialog-close] { top: 10px }
+  .search-filters { padding-bottom: 6px }
+  .search-empty { padding-block: 12px }
 }

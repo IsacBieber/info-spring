@@ -5,7 +5,8 @@ import type { Encoder } from "../../src/search/encoder-process";
 import { searchIndexOf } from "../../src/search/engine";
 import { disableSemantic, enableSemantic, Semantic } from "../../src/search/semantic";
 import { baseScenario } from "../support/scenario";
-import { asAgent, openTempStore } from "../support/helpers";
+import { asAgent, asUser, openTempStore } from "../support/helpers";
+import { createNote, saveNote, moveNote, trashNote } from "../../src/ops/notes";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -29,6 +30,80 @@ class FakeEncoder implements Encoder {
     this.started.reject(new Error("closed"));
   }
 }
+
+test("向量内存只保留当前内容，多个笔记共享，撤回或重新打开可以复用磁盘缓存", async () => {
+  const { store, dir, cleanup } = openTempStore();
+  const ctx = asUser(store);
+  const encoder = new FakeEncoder();
+  const semantic = new Semantic(store, dir, "test", () => encoder);
+  const warm = new FakeEncoder();
+  const reopened = new Semantic(store, dir, "test", () => warm);
+  const index = searchIndexOf(store);
+  try {
+    const first = createNote(ctx, { title: "相同标题", folderId: "" });
+    const second = createNote(ctx, { title: "相同标题", folderId: "" });
+    if (!first.ok || !second.ok) throw Error("创建失败");
+    encoder.started.resolve();
+    await semantic.start();
+    await semantic.prepareQuery("测试");
+    const source = semantic.source("测试")!;
+    const initial = source.entriesFor!(store.state);
+    expect(initial).toHaveLength(2);
+    expect(semantic.snapshot().encoded).toBe(1);
+    const rev = index.contentRevision;
+    moveNote(ctx, first.id, "");
+    expect(source.entriesFor!(store.state)).toBe(initial);
+    expect(index.contentRevision).toBe(rev);
+    trashNote(ctx, first.id, true);
+    expect(source.entriesFor!(store.state)).toHaveLength(1);
+    expect(semantic.snapshot().encoded).toBe(1);
+    trashNote(ctx, second.id, true);
+    expect(source.entriesFor!(store.state)).toHaveLength(0);
+    expect(semantic.snapshot().encoded).toBe(0);
+    encoder.calls.length = 0;
+    trashNote(ctx, first.id, false);
+    index.sync(store.state);
+    expect(semantic.snapshot()).toMatchObject({ encoded: 1, pending: 0 });
+    expect(encoder.calls).toHaveLength(0);
+    saveNote(ctx, { noteId: first.id, title: "一篇新标题", blocks: [], baseRev: 0 });
+    index.sync(store.state);
+    for (let i = 0; i < 20 && semantic.snapshot().pending; i++) await Promise.resolve();
+    expect(semantic.snapshot()).toMatchObject({ encoded: 1, pending: 0 });
+    semantic.close();
+    warm.started.resolve();
+    await reopened.start();
+    expect(reopened.snapshot()).toMatchObject({ encoded: 1, pending: 0 });
+    expect(warm.calls).toHaveLength(0);
+    trashNote(ctx, second.id, false);
+    index.sync(store.state);
+    expect(reopened.snapshot()).toMatchObject({ encoded: 2, pending: 0 });
+    expect(warm.calls).toHaveLength(0);
+  } finally { semantic.close(); reopened.close(); cleanup(); }
+});
+
+test("排队编码时被替换的旧版本不能回到内存，笔记关联向量来自新版本", async () => {
+  const { store, dir, cleanup } = openTempStore();
+  const ctx = asUser(store);
+  const encoder = new FakeEncoder();
+  const semantic = new Semantic(store, dir, "test", () => encoder);
+  try {
+    const note = createNote(ctx, { title: "旧版", folderId: "" });
+    if (!note.ok) throw Error("创建失败");
+    const pending = deferred<Float32Array[]>();
+    encoder.respond = () => pending.promise;
+    encoder.started.resolve();
+    await semantic.start();
+    expect(semantic.snapshot().pending).toBe(1);
+    saveNote(ctx, { noteId: note.id, title: "新版", blocks: [{ type: "paragraph", content: ["新内容"] }], baseRev: 0 });
+    searchIndexOf(store).sync(store.state);
+    encoder.respond = async texts => texts.map(() => new Float32Array([0, 1]));
+    pending.resolve([new Float32Array([1, 0])]);
+    for (let i = 0; i < 30 && semantic.snapshot().pending; i++) await Promise.resolve();
+    expect(semantic.snapshot()).toMatchObject({ encoded: 2, pending: 0 });
+    expect([...(semantic.noteSource(note.id)?.query ?? [])]).toEqual([0, 1]);
+    expect(encoder.calls.flat().filter(t => t.includes("旧版"))).toHaveLength(1);
+  } finally { semantic.close(); cleanup(); }
+});
 
 test("模型加载期间查询立即走字面；关闭加载中的实例不会又注册后台任务", async () => {
   const { store, dir, cleanup } = openTempStore();

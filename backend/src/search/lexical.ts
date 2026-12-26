@@ -10,6 +10,7 @@ const B = 0.75;
 
 export class LexicalIndex {
   private readonly postings = new Map<string, Map<number, number>>();
+  private latinWords: string[] | undefined;
   /** 单位序号 → 单位；空洞太多时整体压紧，保持存活单位的先后顺序。 */
   readonly units: Array<Unit | undefined> = [];
   private readonly lengths: number[] = [];
@@ -24,7 +25,10 @@ export class LexicalIndex {
     for (const term of [...terms, ...chars]) counts.set(term, (counts.get(term) ?? 0) + 1);
     for (const [term, tf] of counts) {
       let list = this.postings.get(term);
-      if (list === undefined) this.postings.set(term, (list = new Map()));
+      if (list === undefined) {
+        this.postings.set(term, (list = new Map()));
+        if (/^[a-z]/u.test(term)) this.latinWords = undefined;
+      }
       list.set(ordinal, tf);
     }
     this.unitTerms[ordinal] = [...counts.keys()];
@@ -41,7 +45,10 @@ export class LexicalIndex {
     for (const term of this.unitTerms[ordinal] ?? []) {
       const list = this.postings.get(term);
       list?.delete(ordinal);
-      if (list?.size === 0) this.postings.delete(term);
+      if (list?.size === 0) {
+        this.postings.delete(term);
+        if (/^[a-z]/u.test(term)) this.latinWords = undefined;
+      }
     }
     const total = this.layerTotals.get(unit.layer);
     if (total !== undefined) this.layerTotals.set(unit.layer, { count: total.count - 1, length: total.length - (this.lengths[ordinal] ?? 1) });
@@ -84,6 +91,24 @@ export class LexicalIndex {
 
   df(term: string): number {
     return this.postings.get(term)?.size ?? 0;
+  }
+
+  /** 仅对尚未命中的英文词做前缀补全，过宽就放弃，避免把编号和短缩写扩成一大片。 */
+  completions(prefix: string): string[] {
+    if (!/^[a-z]{3,}$/u.test(prefix)) return [];
+    const words = this.latinWords ??= [...this.postings.keys()].filter(term => /^[a-z]/u.test(term)).sort();
+    let lo = 0, hi = words.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (words[mid]! < prefix) lo = mid + 1;
+      else hi = mid;
+    }
+    const result: string[] = [];
+    for (let i = lo; i < words.length && words[i]!.startsWith(prefix); i++) {
+      if (result.length === 24) return [];
+      result.push(words[i]!);
+    }
+    return result;
   }
 
   /**

@@ -103,6 +103,8 @@ export interface NoteState {
   title: string;
   blocks: unknown[];
   rev: number;
+  /** 当前正文版本的事件时间，仅供显示。旧快照加载时由账本补齐。 */
+  savedAt?: string;
   trashed: boolean;
 }
 

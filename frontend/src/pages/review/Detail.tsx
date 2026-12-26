@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { protectChanges } from "@/lib/leaveGuard"
 import { AlertTriangle, ArrowRight, Check, ChevronLeft, ChevronRight, Clock3, CornerUpLeft, List, MessageSquare, PencilLine, Undo2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -64,11 +65,8 @@ export function Detail({ p, actions, model, index, count, back, step, jump, defe
     return () => window.removeEventListener("keydown", key)
   }, [busy, edit, note])
 
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = true }
-    window.addEventListener("beforeunload", warn)
-    return () => window.removeEventListener("beforeunload", warn)
+  useLayoutEffect(() => {
+    if (dirty) return protectChanges("review")
   }, [dirty])
 
   const choose = (decision: string, label: string, extra: Record<string, unknown> = {}) => {

@@ -11,7 +11,8 @@ export function normalizeSearch(text: string): string {
   return text.normalize("NFKC").replace(/\s+/gu, " ").trim();
 }
 
-const WORD = /[\p{L}\p{N}_.\-]+/gu;
+// 保留 C++、C# 的后缀；普通加号仍是分隔符（Ctrl+S）。
+const WORD = /[\p{L}\p{N}_.\-]+(?:\+\+|#)?/gu;
 
 function isWide(char: string): boolean {
   return isWideCodePoint(char.codePointAt(0) ?? 0);
@@ -23,11 +24,17 @@ function latinTerms(word: string, out: string[]): void {
   if (trimmed.length === 0) return;
   const whole = trimmed.toLowerCase();
   out.push(whole);
+  if (!/[._\-A-Z]/u.test(trimmed)) return;
   const parts = trimmed
+    .replace(/([A-Z])([A-Z][a-z])/gu, "$1 $2")
     .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
     .split(/[._\-\s]+/u)
     .map((part) => part.toLowerCase())
     .filter((part) => part.length > 0 && part !== whole);
+  if (parts.length === 0) return;
+  // 下划线、连字符、驼峰和连写共享一个整词。只用各段会把不同的编号混到一起。
+  const compact = parts.join("");
+  if (compact !== whole && parts.length > 1) out.push(compact);
   for (const part of new Set(parts)) out.push(part);
 }
 

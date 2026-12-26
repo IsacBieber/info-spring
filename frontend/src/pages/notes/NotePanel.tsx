@@ -3,6 +3,37 @@ import { BookOpen, ChevronRight, FileText, ListTree, Network, X } from "lucide-r
 import { reference, type NoteInfo, type Target } from "@/lib/noteDocument"
 import { useData } from "@/state/data"
 import { cn } from "@/lib/utils"
+import { excerptOf, matchName } from "@/lib/search"
+import { indexMessage, useSearch } from "@/lib/useSearch"
+
+function Suggestions({ id, rev, refs, incoming, follow }: {
+  id: string; rev: number; refs: Target[]; incoming: string[]; follow: (target: Target) => void
+}) {
+  const request = useSearch("/api/notes/related?note_id=" + encodeURIComponent(id) + "&rev=" + rev, true, 250)
+  const skip = new Set([...refs.map(reference), ...incoming.map(id => reference({ kind: "note", id }))])
+  const result = request?.data
+  const hits = result?.hits.filter(h => h.kind !== "source" && !skip.has(reference({ kind: h.kind, id: h.id }))).slice(0, 5) ?? []
+  return <>
+    <h3 className="mt-4 border-t px-2 pt-4 pb-1.5 text-meta font-medium text-muted-foreground">可能相关</h3>
+    {!request && <p role="status" className="px-2 text-meta text-muted-foreground">正在查找…</p>}
+    {request?.error && <p className="px-2 text-meta text-muted-foreground">暂时无法获取建议</p>}
+    {result && !hits.length && <p className="px-2 text-meta text-muted-foreground">还没找到相近的内容。</p>}
+    {hits.map(hit => {
+      if (hit.kind === "source") return null
+      const target = { kind: hit.kind, id: hit.id }
+      const Icon = target.kind === "note" ? FileText : BookOpen
+      const detail = excerptOf(hit)
+      return <button key={reference(target)} onClick={() => follow(target)} className="my-1 block w-full rounded-lg p-2 text-left hover:bg-muted">
+        <span className="flex items-center gap-1.5 text-list font-medium">
+          <Icon className="size-4 shrink-0 text-primary"/><span className="truncate">{hit.title || "无标题笔记"}</span>
+        </span>
+        {detail && <span className="mt-1 line-clamp-2 text-meta break-words text-muted-foreground">{detail}</span>}
+        <span className="mt-1 block text-[13px] text-primary">{matchName(hit)}</span>
+      </button>
+    })}
+    {result && <p className="mt-2 px-2 text-[13px] leading-5 text-muted-foreground">{indexMessage(result) || "基于已保存内容推荐，不会自动添加引用。"}</p>}
+  </>
+}
 
 export type Panel = "outline" | "links"
 export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top, jump, follow }: {
@@ -81,6 +112,7 @@ export function NotePanel({ mode, setMode, id, info, folded, hidden, toggle, top
           <h3 className="mt-4 border-t px-2 pt-4 pb-1.5 text-meta font-medium text-muted-foreground">提到本文的笔记 · {incoming.length}</h3>
           {incoming.map(id => link({ kind: "note", id }))}
           {!incoming.length && <p className="px-2 py-1 text-meta text-muted-foreground">还没有笔记引用本文。</p>}
+          <Suggestions id={id} rev={notes.find(note => note.id === id)?.rev ?? 0} refs={info.refs} incoming={incoming} follow={follow}/>
         </>}
       </div>
     </aside>

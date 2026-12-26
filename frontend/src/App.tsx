@@ -3,6 +3,7 @@ import icon from "@/assets/info-spring.png"
 import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react"
 import { Toaster } from "@/components/ui/sonner"
 import { SearchDialog } from "@/components/SearchDialog"
+import { DraftNotice } from "@/components/DraftNotice"
 import { BAR, GLIDE } from "@/components/PaneButtons"
 import { PAGES, pageDef, type PageDef, type PageId } from "@/app/pages"
 import { PaneHost } from "@/app/PaneHost"
@@ -13,11 +14,11 @@ import { usePersistentState } from "@/lib/usePersistentState"
 import { cn } from "@/lib/utils"
 
 export default function App() {
-  const { page, go, notebook } = useUi()
+  const { page, go, notebook, search, setSearch } = useUi()
   const writing = page === "notes" && notebook.writing
   const { pending } = useReviewState()
   const narrow = useMediaQuery("(max-width: 1120px)")
-  const [searchOpen, setSearchOpen] = useState(false)
+  const setSearchOpen = (open: boolean) => setSearch(open ? {} : null)
   const [navCollapsed, setNavCollapsed] = usePersistentState("info-spring-nav-collapsed", false)
   // 进入有目录栏的页面时主导航收成图标栏，保证同时只有一个宽侧栏；在这类页面里也可临时展开
   const [navPeek, setNavPeek] = useState(false)
@@ -28,14 +29,14 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (!e.isComposing && !e.repeat && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault()
-        setSearchOpen((o) => !o)
+        setSearch(o => o ? null : {})
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [])
+  }, [setSearch])
 
   const rail = ownPane ? !navPeek : navCollapsed
   const toggle = () => (ownPane ? setNavPeek((o) => !o) : setNavCollapsed((c) => !c))
@@ -97,11 +98,14 @@ export default function App() {
 
       {!writing && <PaneHost />}
 
-      <main key={page} className="min-h-0 min-w-0 flex-1 overflow-auto">
-        <Suspense fallback={<p className="p-6 text-muted-foreground" role="status">正在载入…</p>}>
-          <Main />
-        </Suspense>
-      </main>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <DraftNotice />
+        <main key={page} className="min-h-0 min-w-0 flex-1 overflow-auto">
+          <Suspense fallback={<p className="p-6 text-muted-foreground" role="status">正在载入…</p>}>
+            <Main />
+          </Suspense>
+        </main>
+      </div>
 
       {!writing && <nav className="flex justify-around border-t bg-card px-1 pt-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] md:hidden">
         <button aria-label="搜索" onClick={() => setSearchOpen(true)} className="flex flex-col items-center gap-0.5 px-2 py-1.5 text-xs text-muted-foreground"><Search size={18}/>搜索</button>
@@ -120,7 +124,7 @@ export default function App() {
         })}
       </nav>}
 
-      <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
+      <SearchDialog key={search?.notes ? "notes" : "global"} open={!!search} noteQuery={search?.notes} onOpenChange={setSearchOpen} />
       <Toaster position={page === "review" ? "bottom-left" : "top-right"} mobileOffset={{bottom: 138, left: 12, right: 12}} closeButton />
     </div>
   )

@@ -8,6 +8,13 @@ import { REVIEW_GOALS } from "../../../shared/schema/events";
 
 const RunId = z.object({ run_id: z.string().min(1) }).strict();
 
+export const SearchInputSchema = z.object({
+  query: z.string().trim().min(1),
+  kind: z.enum(["record", "note", "source"]).optional(),
+  mode: z.enum(["hybrid", "keyword", "semantic"]).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+}).strict();
+
 export const TOOL_INPUTS: Readonly<Record<string, z.ZodType>> = {
   trees: z.object({}).strict(),
   path: z.object({ root: z.string().min(1), from: z.number().int().nonnegative().optional(), max_chars: z.number().int().positive().optional() }).strict(),
@@ -29,7 +36,7 @@ export const TOOL_INPUTS: Readonly<Record<string, z.ZodType>> = {
       run_id: z.string().min(1).optional(),
     })
     .strict(),
-  search: z.object({ query: z.string().min(1) }).strict(),
+  search: SearchInputSchema,
   prepare: z.object({ title: z.string(), purpose: z.string(), key_points: z.array(z.string()) }).strict(),
   note: z.object({ id: z.string().optional() }).strict(),
   commit: CommitRequestSchema,

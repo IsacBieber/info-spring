@@ -34,7 +34,7 @@ export function tagsIn(text: string): string[] {
 }
 
 // 只遍历文字、表格、子块。跳过图片等资源的 data URL。
-export function inspectNote(blocks: unknown[]): NoteInfo {
+export function inspectNote(blocks: unknown[], visit?: (text: string, id: string, path: number[]) => void): NoteInfo {
   const refs = new Map<string, Target>()
   const headings: Heading[] = []
   const tasks: NoteTask[] = []
@@ -66,6 +66,7 @@ export function inspectNote(blocks: unknown[]): NoteInfo {
       if (!block) return
       tagLine = ""
       const text = inline(block.content)
+      visit?.(text, block.id ?? "", [...parent, index])
       lines.push(text)
       if (block.type !== "codeBlock" && tagLine.includes("#")) {
         for (const tag of tagsIn(tagLine)) tags.add(tag)

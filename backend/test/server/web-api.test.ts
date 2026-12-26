@@ -11,14 +11,17 @@ import { openTempStore } from "../support/helpers";
 
 const AT = "2026-10-26T14:00:00+08:00";
 
-function setup(): { store: ReturnType<typeof openTempStore>["store"]; base: string; token: string; cleanup: () => void } {
+function setup() {
   const { store, dir, cleanup } = openTempStore();
   store.appendEvents(baseScenario());
   const service = startService(store, dir, { clock: () => AT });
+  const base = `http://127.0.0.1:${service.info.port}`;
+  const token = service.info.token;
+  const call = async (op: string, input: Record<string, unknown>) => await (await fetch(`${base}/api/op`, {
+    method: "POST", headers: { "content-type": "application/json", "x-spring-token": token }, body: JSON.stringify({ op, input }),
+  })).json() as { ok: boolean; result: { id: string }; errors: Array<{ code: string; reason: string; at: string; next: null }> };
   return {
-    store,
-    base: `http://127.0.0.1:${service.info.port}`,
-    token: service.info.token,
+    store, base, token, call,
     cleanup: () => {
       service.stop();
       cleanup();
@@ -28,14 +31,13 @@ function setup(): { store: ReturnType<typeof openTempStore>["store"]; base: stri
 
 describe("M10 网页接口与 SSE", () => {
   test("笔记版本冲突、缺失文件夹和成环错误，HTTP 外层保留具体错误码与原因", async () => {
-    const { base, token, cleanup } = setup();
-    const call = async (op: string, input: Record<string, unknown>) => await (await fetch(`${base}/api/op`, {
-      method: "POST", headers: { "content-type": "application/json", "x-spring-token": token }, body: JSON.stringify({ op, input }),
-    })).json() as { ok: boolean; result: { id: string }; errors: Array<{ code: string; reason: string; at: string; next: null }> };
+    const { call, cleanup } = setup();
     try {
       const created = await call("note_create", { title: "笔记" });
       expect(created.ok).toBe(true);
-      expect((await call("note_save", { note_id: created.result.id, base_rev: 0, blocks: [] })).ok).toBe(true);
+      expect(await call("note_save", { note_id: created.result.id, base_rev: 0, blocks: [] })).toMatchObject({
+        ok: true, result: { id: created.result.id, saved_at: AT, rev: 1 },
+      });
       const conflict = await call("note_save", { note_id: created.result.id, base_rev: 0, blocks: [] });
       expect(conflict.ok).toBe(false);
       expect(conflict.errors[0]).toMatchObject({ code: "STALE_READ", at: "note_save", next: null });
@@ -46,6 +48,25 @@ describe("M10 网页接口与 SSE", () => {
     } finally {
       cleanup();
     }
+  });
+
+  test("网页重试只回显本次发送序号，确认前一稿不会把续稿当成已保存", async () => {
+    const { call, store, cleanup } = setup();
+    try {
+      const input = { title: "原始模板", blocks: [{ type: "paragraph", content: ["初始内容"] }], request_id: "create" };
+      const created = await call("note_create", input);
+      expect(created).toMatchObject({ ok: true, result: { rev: 1, request_id: "create" } });
+      expect(await call("note_create", input)).toEqual(created);
+      const id = created.result.id;
+      const save = { note_id: id, base_rev: 1, title: "手记", blocks: [], request_id: "save" };
+      const receipt = { id, rev: 2, request_id: "save", saved_at: AT };
+      expect(await call("note_save", { ...save, attempt: 1 })).toMatchObject({ ok: true, result: { ...receipt, attempt: 1 } });
+      expect(await call("note_save", { ...save, attempt: 2 })).toMatchObject({ ok: true, result: { ...receipt, attempt: 2 } });
+      expect(await call("note_save", { ...save, title: "续稿", attempt: 3 })).toMatchObject({
+        ok: false, errors: [{ code: "IDEMPOTENCY_CONFLICT" }], result: { confirmed: receipt, attempt: 3 },
+      });
+      expect(store.state.notes.get(id)).toMatchObject({ title: "手记", rev: 2 });
+    } finally { cleanup(); }
   });
 
   test("T-80 接口契约：trees/path/read/search 的返回都能通过 shared/schema/api 校验", async () => {

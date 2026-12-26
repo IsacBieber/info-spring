@@ -2,8 +2,8 @@
 import { TOOL_INPUTS } from "./schemas";
 import type { OpHandler } from "./dispatch";
 import { createFolder, createNote, deleteFolder, moveFolder, moveNote, renameFolder, saveNote, trashNote } from "../ops/notes";
-import { note, outline, path, prepare, read, search, trees } from "../ops/read";
-import { history, snapshot, sources } from "../ops/web";
+import { note, outline, path, prepare, read, relatedToNote, search, trees } from "../ops/read";
+import { history, snapshot, sourceById, sources } from "../ops/web";
 import { acceptGroup, acceptLossless, comments, decide, decisionOf, queue, timeline, undo, type DecideOptions } from "../ops/queue";
 import { isOpen, loadQueue } from "../ops/proposals";
 import { finish, go, next, pause, start, status, submit } from "../ops/review";
@@ -75,6 +75,8 @@ export const readOps: Readonly<Record<string, OpHandler>> = {
   /** 网页：全库当前样子、一条记录的历史、一条记录引用的原文。 */
   snapshot: (ctx) => snapshot(ctx),
   history: (ctx, input) => history(ctx, { id: str(input["id"]) }),
+  source: (ctx, input) => sourceById(ctx, str(input["id"])),
+  note_related: (ctx, input) => relatedToNote(ctx, str(input["note_id"])),
   sources: (ctx, input) => sources(ctx, { id: str(input["id"]) }),
 };
 
@@ -163,9 +165,19 @@ export const userOps: Readonly<Record<string, OpHandler>> = {
   folder_rename: (ctx, input) => renameFolder(ctx, str(input["folder_id"]), str(input["name"])),
   folder_delete: (ctx, input) => deleteFolder(ctx, str(input["folder_id"])),
   folder_move: (ctx, input) => moveFolder(ctx, str(input["folder_id"]), typeof input["parent_id"] === "string" ? input["parent_id"] : null),
-  note_create: (ctx, input) => createNote(ctx, { folderId: str(input["folder_id"]), title: str(input["title"]) }),
-  note_save: (ctx, input) =>
-    saveNote(ctx, { noteId: str(input["note_id"]), baseRev: Number(input["base_rev"] ?? -1), blocks: Array.isArray(input["blocks"]) ? input["blocks"] : [], ...(typeof input["title"] === "string" ? { title: input["title"] } : {}) }),
+  note_create: (ctx, input) => createNote(ctx, {
+    folderId: str(input["folder_id"]), title: str(input["title"]), requestId: input["request_id"],
+    ...(Array.isArray(input["blocks"]) ? { blocks: input["blocks"] } : {}),
+  }),
+  note_save: (ctx, input) => {
+    const reply = saveNote(ctx, {
+      noteId: str(input["note_id"]), baseRev: Number(input["base_rev"] ?? -1), requestId: input["request_id"],
+      blocks: Array.isArray(input["blocks"]) ? input["blocks"] : [],
+      ...(typeof input["title"] === "string" ? { title: input["title"] } : {}),
+    });
+    // 仅回显当前发送序号。它不是写入内容，不入库，也不影响幂等判断。
+    return Number.isSafeInteger(input["attempt"]) ? { ...reply, attempt: input["attempt"] } : reply;
+  },
   note_move: (ctx, input) => moveNote(ctx, str(input["note_id"]), str(input["folder_id"])),
   note_trash: (ctx, input) => trashNote(ctx, str(input["note_id"]), input["restore"] !== true),
   setting_get: (ctx, input) => ({ value: ctx.library.ledger.getSetting(str(input["key"])) }),

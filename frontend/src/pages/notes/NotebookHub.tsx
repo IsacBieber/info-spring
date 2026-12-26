@@ -38,7 +38,7 @@ const views = [
 const stages = ["未完成", "已完成", "全部"] as const
 export function NotebookHub({ view }: { view: NoteView }) {
   const { notes, folders, noteLinks, loaded } = useData()
-  const { notebook } = useUi()
+  const { notebook, setSearch } = useUi()
   const { note: active, open, create, compose, show, target } = useNotes()
   const [query, setQuery] = useState("")
   const [tag, setTag] = useState("")
@@ -142,7 +142,14 @@ export function NotebookHub({ view }: { view: NoteView }) {
               placeholder={view === "tasks" ? "搜索待办、笔记标题" : "搜索标题、正文"}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (view === "all" && term && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  setSearch({ notes: query.trim() })
+                }
+              }}
             />
+            {view === "all" && term && <button className="shrink-0 rounded px-1 text-meta text-primary hover:bg-accent" title="用关键词和语义查找所有笔记" onClick={() => setSearch({ notes: query.trim() })}>搜全部笔记 ↵</button>}
             {query && (
               <button onClick={() => setQuery("")} aria-label="清空搜索">
                 <X size={14} />

@@ -32,6 +32,8 @@ const QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 const FLOOR = 0.5;
 /** 同库记录之间按向量判重时的下限（doc-to-doc 不带查询前缀，基线余弦比 query-doc 高）。 */
 const SIMILAR_FLOOR = 0.75;
+// 关联阅读允许相近主题，复核判重仍用 SIMILAR_FLOOR。边缘候选还需标题或字词佐证。
+const NOTE_FLOOR = 0.60;
 const BATCH = 16;
 const QUERY_CACHE = 200;
 const QUERY_TIMEOUT_MS = 3000;
@@ -97,7 +99,9 @@ export class Semantic {
   private readonly queries = new Map<string, Float32Array>();
   private readonly preparing = new Map<string, Promise<void>>();
   /** 按内容哈希去重；正在编码的也留在这里，避免重复入队。 */
-  private readonly queue = new Map<string, Unit>();
+  private readonly queue = new Map<string, string>();
+  private readonly references = new Map<string, number>();
+  private syncTimer: ReturnType<typeof setTimeout> | undefined;
   private working = false;
   private stopped = false;
   private unsubscribe: (() => void) | null = null;
@@ -106,7 +110,7 @@ export class Semantic {
   private starting: Promise<void> | null = null;
   private cached: {
     state: LibraryState;
-    seq: number;
+    contentRevision: number;
     version: number;
     entries: VectorEntry[];
     recordRep: Map<string, Float32Array>;
@@ -138,18 +142,14 @@ export class Semantic {
     try {
       this.db = new Database(join(this.home, "search-vectors.db"));
       this.db.run("CREATE TABLE IF NOT EXISTS vectors (hash TEXT PRIMARY KEY, vec BLOB NOT NULL)");
-      for (const row of this.db.query<{ hash: string; vec: Uint8Array }, []>("SELECT hash, vec FROM vectors").all()) {
-        this.vectors.set(row.hash, new Float32Array(row.vec.buffer.slice(row.vec.byteOffset, row.vec.byteOffset + row.vec.byteLength)));
-      }
-      this.vectorVersion += 1;
       this.encoder = this.createEncoder();
       if (await within(this.encoder.ready, START_TIMEOUT_MS) === null) throw new Error("模型加载超时");
       if (this.stopped) return;
       this.status = "ready";
       const index = searchIndexOf(this.library);
       index.sync(this.library.state);
-      this.unsubscribe = index.onNewUnits((units) => this.enqueue(units));
-      this.enqueue(index.allUnits());
+      this.unsubscribe = index.onUnitsChanged((added, removed) => this.reconcile(added, removed));
+      this.reconcile(index.allUnits(), []);
     } catch (error) {
       if (this.stopped) return;
       this.status = "failed";
@@ -162,11 +162,57 @@ export class Semantic {
     }
   }
 
-  private enqueue(units: readonly Unit[]): void {
+  /** 保存的响应不等索引。连续写入合并一次，用户立刻搜索时 sync 仍会先对齐。 */
+  scheduleSync(): void {
+    if (this.stopped || this.status !== "ready" || this.syncTimer) return;
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = undefined;
+      if (!this.stopped) searchIndexOf(this.library).sync(this.library.state);
+    }, 180);
+  }
+
+  /** 只取本次新增的内容哈希。不同段落内容相同只占一个向量，最后一处移除时释放内存。 */
+  private reconcile(added: readonly Unit[], removed: readonly Unit[]): void {
     if (this.stopped) return;
-    for (const unit of units) {
+    const fresh: string[] = [];
+    for (const unit of added) {
       const hash = this.hashOf(unit);
-      if (!this.vectors.has(hash) && !this.queue.has(hash)) this.queue.set(hash, unit);
+      const count = this.references.get(hash) ?? 0;
+      this.references.set(hash, count + 1);
+      if (!count) {
+        fresh.push(hash);
+        this.queue.set(hash, unit.embedText);
+      }
+    }
+    for (const unit of removed) {
+      const hash = this.hashOf(unit);
+      const count = this.references.get(hash) ?? 0;
+      if (count > 1) this.references.set(hash, count - 1);
+      else {
+        this.references.delete(hash);
+        this.queue.delete(hash);
+        this.vectors.delete(hash);
+      }
+    }
+    this.cached = null;
+    // 不扫描历次编辑留下的整张缓存表。分批取，避免启动时额外分配一份全库向量。
+    if (this.db && fresh.length) {
+      try {
+        const load = this.db.query<{ hash: string; vec: Uint8Array }, [string]>(
+          "SELECT hash, vec FROM vectors WHERE hash IN (SELECT value FROM json_each(?))",
+        );
+        for (let offset = 0; offset < fresh.length; offset += 512) {
+          for (const { hash, vec } of load.all(JSON.stringify(fresh.slice(offset, offset + 512)))) {
+            if (!(vec instanceof Uint8Array) || !vec.byteLength || vec.byteLength % 4) continue;
+            const vector = new Float32Array(vec.buffer.slice(vec.byteOffset, vec.byteOffset + vec.byteLength));
+            if (!vector.every(Number.isFinite)) continue;
+            this.vectors.set(hash, vector);
+            this.queue.delete(hash);
+          }
+        }
+      } catch {
+        // 缓存是派生数据；读取失败照常尝试后台重算，不阻塞字面检索。
+      }
     }
     void this.work();
   }
@@ -178,12 +224,12 @@ export class Semantic {
     const encoder = this.encoder;
     try {
       while (this.queue.size > 0 && !this.stopped) {
-        const batch: Array<[string, Unit]> = [];
+        const batch: Array<[string, string]> = [];
         for (const entry of this.queue) {
           batch.push(entry);
           if (batch.length >= BATCH) break;
         }
-        const vectors = await encoder.encode(batch.map(([, unit]) => unit.embedText));
+        const vectors = await encoder.encode(batch.map(([, text]) => text));
         if (this.stopped) return;
         if (vectors.length !== batch.length) throw new Error("编码返回的向量数量不对");
         const db = this.db;
@@ -196,7 +242,7 @@ export class Semantic {
           });
         })();
         batch.forEach(([hash], row) => {
-          this.vectors.set(hash, vectors[row]!);
+          if (this.references.has(hash)) this.vectors.set(hash, vectors[row]!);
           this.queue.delete(hash);
         });
         this.vectorVersion += 1;
@@ -236,7 +282,7 @@ export class Semantic {
     if (
       this.cached !== null &&
       this.cached.state === state &&
-      this.cached.seq === state.seq &&
+      this.cached.contentRevision === index.contentRevision &&
       this.cached.version === this.vectorVersion
     ) {
       return this.cached;
@@ -255,19 +301,52 @@ export class Semantic {
         }
       }
     }
-    this.cached = { state, seq: state.seq, version: this.vectorVersion, entries, recordRep };
+    this.cached = { state, contentRevision: index.contentRevision, version: this.vectorVersion, entries, recordRep };
     return this.cached;
   }
 
   source(query: string): VectorSource | null {
     const vector = this.queries.get(query);
-    if (this.stopped || vector === undefined || this.vectors.size === 0) return null;
+    if (this.stopped || vector === undefined || this.status !== "ready") return null;
+    searchIndexOf(this.library).sync(this.library.state);
+    if (this.vectors.size === 0) return null;
+    const source = this.vectorSource(vector, FLOOR);
+    return this.model === DEFAULT_MODEL ? { ...source, hintFloor: FLOOR - 0.03 } : source;
+  }
+
+  private vectorSource(vector: Float32Array, floor: number): VectorSource {
     return {
       query: vector,
-      floor: FLOOR,
+      floor,
       vectorOf: (unit) => this.vectors.get(this.hashOf(unit)),
       entriesFor: (state) => this.aligned(state)?.entries,
     };
+  }
+
+  /** 笔记正文块已经带篇名。用归一化的均值表示整篇，只有标题时才直接用标题向量。 */
+  noteSource(noteId: string): VectorSource | null {
+    if (this.stopped || this.status !== "ready") return null;
+    const index = searchIndexOf(this.library);
+    index.sync(this.library.state);
+    let title: Float32Array | undefined;
+    let sum: Float32Array | undefined;
+    for (const unit of index.noteUnits(noteId)) {
+      const vector = this.vectors.get(this.hashOf(unit));
+      if (!vector) continue;
+      if (unit.layer === "title") {
+        title = vector;
+        continue;
+      }
+      sum ??= new Float32Array(vector.length);
+      if (vector.length !== sum.length) continue;
+      for (let i = 0; i < vector.length; i++) sum[i] = sum[i]! + vector[i]!;
+    }
+    if (!sum) return title ? this.vectorSource(title, this.model === DEFAULT_MODEL ? 0.65 : SIMILAR_FLOOR) : null;
+    const norm = Math.sqrt(sum.reduce((total, n) => total + n * n, 0));
+    if (!norm || !Number.isFinite(norm)) return null;
+    for (let i = 0; i < sum.length; i++) sum[i] = sum[i]! / norm;
+    if (this.model !== DEFAULT_MODEL) return this.vectorSource(sum, SIMILAR_FLOOR);
+    return { ...this.vectorSource(sum, NOTE_FLOOR), association: { title, strong: 0.64 } };
   }
 
   /** 用库里已有记录的向量直接当查询向量（零推理，用于复核判重等后台比对）。 */
@@ -275,12 +354,7 @@ export class Semantic {
     if (this.stopped || this.vectors.size === 0) return null;
     const vector = this.aligned(this.library.state)?.recordRep.get(recordId);
     if (vector === undefined) return null;
-    return {
-      query: vector,
-      floor,
-      vectorOf: (unit) => this.vectors.get(this.hashOf(unit)),
-      entriesFor: (state) => this.aligned(state)?.entries,
-    };
+    return this.vectorSource(vector, floor);
   }
 
   snapshot(): SemanticStatus {
@@ -293,11 +367,15 @@ export class Semantic {
 
   close(): void {
     this.stopped = true;
+    clearTimeout(this.syncTimer);
     this.status = "off";
     this.cached = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.queue.clear();
+    this.references.clear();
+    this.vectors.clear();
+    this.queries.clear();
     this.encoder?.close();
     this.encoder = null;
     this.db?.close();
@@ -335,6 +413,10 @@ export async function prepareQuery(library: Library, query: string): Promise<voi
   await registry.get(library)?.prepareQuery(query);
 }
 
+export function scheduleSemanticSync(library: Library): void {
+  registry.get(library)?.scheduleSync();
+}
+
 /** 检索时取：查询向量 + 单位向量；没有就 null（只用字面检索）。 */
 export function queryVectors(library: Library, query: string): VectorSource | null {
   return registry.get(library)?.source(query) ?? null;
@@ -343,6 +425,10 @@ export function queryVectors(library: Library, query: string): VectorSource | nu
 /** 取库里某条记录的已有向量作查询向量；没有就 null（只用字面检索）。 */
 export function recordVectors(library: Library, recordId: string, floor?: number): VectorSource | null {
   return registry.get(library)?.recordSource(recordId, floor) ?? null;
+}
+
+export function noteVectors(library: Library, noteId: string): VectorSource | null {
+  return registry.get(library)?.noteSource(noteId) ?? null;
 }
 
 export function semanticStatus(library: Library): SemanticStatus {

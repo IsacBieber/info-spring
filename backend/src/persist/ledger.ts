@@ -162,6 +162,20 @@ export class Ledger {
     return new Map(rows.map((row) => [row.seq, row.ts]));
   }
 
+  /** 仅为旧快照补正文保存时间。取最后一个有效版本的序号，不能用移动时间或最大的时间戳。 */
+  noteSavedTimes(through: number): Map<string, string> {
+    const rows = this.db.query(`
+      SELECT saves.id, events.ts
+      FROM (
+        SELECT json_extract(payload, '$.note_id') AS id, MAX(seq) AS last_seq
+        FROM events
+        WHERE type IN ('note_created', 'note_saved') AND seq <= ? AND seq NOT IN (SELECT seq FROM voided)
+        GROUP BY json_extract(payload, '$.note_id')
+      ) AS saves JOIN events ON events.seq = saves.last_seq
+    `).all(through) as Array<{ id: string; ts: string }>;
+    return new Map(rows.map(row => [row.id, row.ts]));
+  }
+
   /** 同样的 MAX(ts) 显示时间；用覆盖索引避免扫描、解析历次笔记正文。 */
   lastNoteTimes(): Map<string, string> {
     // SQLite 默认可能选 type 索引再读大 payload；这里明确走迁移时补齐的专用索引。

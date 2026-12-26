@@ -49,7 +49,7 @@ type Snapshot = {
   records: WebRecord[]
   relations: { id: string; type: string; from: string; to: string }[]
   folders: { id: string; name: string; parent: string | null }[]
-  notes: { id: string; title: string; folder_id: string; blocks: unknown[]; rev: number; updated_at: string }[]
+  notes: { id: string; title: string; folder_id: string; blocks: unknown[]; rev: number; updated_at: string; saved_at?: string }[]
   review: { proposals: Proposal[]; timeline: ReviewRun[] }
   archive: { call_id: string; status: ArchiveEntry["status"]; at: string; titles: string[]; question: { ask: string; answered: boolean } | null; reason: string | null; attempts: number }[]
 }
@@ -94,7 +94,7 @@ function fromSnapshot(s: Snapshot) {
     proposals: s.review.proposals,
     runs: s.review.timeline,
     folders: s.folders,
-    notes: s.notes.map((n) => ({ id: n.id, title: n.title, folderId: n.folder_id === "" ? null : n.folder_id, blocks: n.blocks, rev: n.rev, updated: shortTime(n.updated_at) })),
+    notes: s.notes.map((n) => ({ id: n.id, title: n.title, folderId: n.folder_id === "" ? null : n.folder_id, blocks: n.blocks, rev: n.rev, updated: shortTime(n.updated_at), savedAt: n.saved_at })),
     archive: s.archive.map((a) => ({ id: a.call_id, status: a.status, titles: a.titles, at: shortTime(a.at), question: a.question ?? undefined, reason: a.reason ?? undefined, tries: a.attempts })),
   }
 }

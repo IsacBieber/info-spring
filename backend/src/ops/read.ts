@@ -8,8 +8,9 @@ import { allRoots, childrenOf, isRoot, type LibraryState, type RecordState } fro
 import { issueToken, type OpContext } from "./context";
 import { blocksToPlainText } from "./notes";
 import { writingAdvice } from "../search/advice";
-import { LAYER_LABEL, searchIndexOf } from "../search/engine";
-import { queryVectors } from "../search/semantic";
+import { LAYER_LABEL, searchIndexOf, type EntityHit, type SearchMode } from "../search/engine";
+import { wantsVectors } from "../search/query";
+import { noteVectors, queryVectors, semanticStatus, type SemanticStatus } from "../search/semantic";
 import { candidateWeights, rankCandidates, type CandidateWeights } from "./search";
 
 export type Trust = "有争议" | "有依据" | "未核实";
@@ -245,8 +246,11 @@ export interface SearchHitView {
   /** 命中最好的那一处（片段）。 */
   readonly snippet: string;
   readonly score: number;
-  /** bigram=字面命中；semantic=按意思找到（没有共同字词）；weak=单字兜底（只是字面相关，不是结论）。 */
+  /** bigram=字面命中；semantic=按意思找到；weak=字词或语义线索，不能直接当作结论。 */
   readonly mode: "bigram" | "semantic" | "weak";
+  readonly match: EntityHit["match"];
+  /** 只给网页高亮用，不向 Agent 返回整组分词。 */
+  readonly terms?: string[];
   /** 命中在哪一层：标题、做什么、关键结论、目标与进展、正文、原文、笔记。 */
   readonly where: string;
   /** 记录所在的路径（根 → 父，标题）；原文、笔记为空。 */
@@ -271,6 +275,8 @@ export interface SearchResponse {
   readonly clarify?: ClarifyView;
   /** 按意思检索有没有参与（没装模型、或还在建索引时为 false，只有字面检索）。 */
   readonly semantic: boolean;
+  readonly strategy: SearchMode;
+  readonly index?: Pick<SemanticStatus, "state" | "pending">;
   readonly hint?: string;
 }
 
@@ -309,31 +315,45 @@ function pathTitles(state: LibraryState, kind: "record" | "source" | "note", id:
   return pathTo(state, id).slice(0, -1).map((ancestor) => state.records.get(ancestor)?.title ?? ancestor);
 }
 
-/** 分层混合检索（search/engine.ts）：记录按标题、做什么、要点、正文分层命中，原文和笔记按段命中。 */
-export function search(ctx: OpContext, input: { query: string; limit?: number }): SearchResponse {
+function hitView(state: LibraryState, hit: EntityHit, web: boolean): SearchHitView {
+  const evidence = hit.evidence.map(item => ({
+    where: hit.kind === "source" && item.layer === "title" ? "出处" : LAYER_LABEL[item.layer], text: item.text,
+  }));
+  return {
+    kind: hit.kind, id: hit.id, title: titleOf(state, hit.kind, hit.id),
+    snippet: evidence[0]?.text ?? "", score: hit.score, mode: hit.mode, match: hit.match,
+    where: evidence[0]?.where ?? "", path: pathTitles(state, hit.kind, hit.id), evidence, open: openHandle(state, hit),
+    ...(web ? { terms: hit.terms.slice(0, 48) } : {}),
+  };
+}
+
+/** 关联面板只读已保存内容，不创建链接或事件。 */
+export function relatedToNote(ctx: OpContext, id: string) {
+  const { library } = ctx;
+  const note = library.state.notes.get(id);
+  if (!note || note.trashed) return { ok: false, error: { code: "NOT_FOUND", reason: "笔记不存在或已移到回收站" } };
+  const vectors = noteVectors(library, id);
+  const hits = searchIndexOf(library).related(library.state, id, vectors, 10);
+  const status = semanticStatus(library);
+  return {
+    hits: hits.map(hit => hitView(library.state, hit, true)),
+    semantic: !!vectors, index: { state: status.state, pending: status.pending },
+  };
+}
+
+/** 分层混合检索。关键词和带引号的完整短语都不启动查询编码。 */
+export function search(ctx: OpContext, input: { query: string; mode?: SearchMode; kind?: EntityHit["kind"]; limit?: number }): SearchResponse {
   const state = ctx.library.state;
-  const vectors = queryVectors(ctx.library, input.query);
-  const outcome = searchIndexOf(ctx.library).search(state, input.query, { limit: input.limit ?? 20, vectors });
-  const hits = outcome.hits.map((hit): SearchHitView => {
-    const evidence = hit.evidence.map((item) => ({ where: hit.kind === "source" && item.layer === "title" ? "出处" : LAYER_LABEL[item.layer], text: item.text }));
-    return {
-      kind: hit.kind,
-      id: hit.id,
-      title: titleOf(state, hit.kind, hit.id),
-      snippet: evidence[0]?.text ?? "",
-      score: hit.score,
-      mode: hit.mode,
-      where: evidence[0]?.where ?? "",
-      path: pathTitles(state, hit.kind, hit.id),
-      evidence,
-      open: openHandle(state, hit),
-    };
-  });
+  const vectors = wantsVectors(input.query, input.mode) ? queryVectors(ctx.library, input.query) : null;
+  const strategy = vectors ? input.mode ?? "hybrid" : "keyword";
+  const outcome = searchIndexOf(ctx.library).search(state, input.query, { limit: input.limit ?? 20, kind: input.kind, mode: strategy, vectors });
+  const hits = outcome.hits.map(hit => hitView(state, hit, ctx.entry === "web"));
+  const status = semanticStatus(ctx.library);
+  const meta = { strategy, semantic: vectors !== null, ...(ctx.entry === "web" ? { index: { state: status.state, pending: status.pending } } : {}) };
   const weak = hits.every((hit) => hit.mode === "weak");
-  const semantic = vectors !== null;
   const token = issueToken(ctx, hits.filter((hit) => hit.kind === "record").map((hit) => hit.id));
   if (hits.length === 0) {
-    return { hits, token, weak, semantic, hint: "没有命中不代表库里没有，也可能只是术语不同（例如“单例”对“单实验”）。先换关键词或向用户确认术语；仍找不到时，说明本次检索未找到相关记录。" };
+    return { hits, token, weak, ...meta, hint: "没有命中不代表库里没有，也可能只是术语不同（例如“单例”对“单实验”）。先换关键词或向用户确认术语；仍找不到时，说明本次检索未找到相关记录。" };
   }
   const clarify: ClarifyView | undefined =
     outcome.clarify === null
@@ -345,14 +365,14 @@ export function search(ctx: OpContext, input: { query: string; limit?: number })
             return { kind: option.kind, id: option.id, title: hit?.title ?? "", path: hit?.path ?? [], why: hit === undefined ? "" : `${hit.where}：${hit.snippet}` };
           }),
         };
-  if (weak) return { hits, token, weak, semantic, ...(clarify ? { clarify } : {}), hint: "以下全是弱匹配（二元组没命中，按单字兜底），只说明字面相关、不是结论；换更准的词，或先向用户确认术语。" };
+  if (weak) return { hits, token, weak, ...meta, ...(clarify ? { clarify } : {}), hint: "以下全是弱匹配，只能作为字词或语义线索。请换更准的词，或先向用户确认术语。" };
   if (clarify !== undefined) {
-    return { hits, token, weak, semantic, clarify, hint: "前几条分不出高下，且分在不同课题里：把 clarify 里的候选（标题、所在课题、命中的那句）列给用户，问是哪一个；不要自己挑一个当答案。" };
+    return { hits, token, weak, ...meta, clarify, hint: "前几条分不出高下，且分在不同课题里：把 clarify 里的候选（标题、所在课题、命中的那句）列给用户，问是哪一个；不要自己挑一个当答案。" };
   }
   if (hits.every((hit) => hit.mode !== "bigram")) {
-    return { hits, token, weak, semantic, hint: "以下是按意思找到的，和查询没有共同字词：可能正是用户要找的，也可能只是相近的话题，先向用户确认。" };
+    return { hits, token, weak, ...meta, hint: "以下是按意思找到的，也可能只是相近的话题，请先向用户确认。" };
   }
-  return { hits, token, weak, semantic };
+  return { hits, token, weak, ...meta };
 }
 
 // ---- prepare ---------------------------------------------------------------

@@ -9,10 +9,10 @@ const noteDictionary = {
   ...zh,
   placeholders: { ...zh.placeholders, default: "直接写，或粘贴文字和图片；打 / 出命令" },
 }
-import type { PartialBlock } from "@blocknote/core"
+import { docToBlocks, type PartialBlock } from "@blocknote/core"
 import "@blocknote/mantine/style.css"
 import { toast } from "sonner"
-import { BookOpen, Check, ChevronRight, Copy, Folder, Download, FileCode2, Link2, ListTree, Maximize2, Minimize2, Network, Search, Star } from "lucide-react"
+import { BookOpen, Check, ChevronRight, CircleAlert, Copy, Folder, Download, FileCode2, Link2, ListTree, LoaderCircle, Maximize2, Minimize2, Network, PencilLine, Search, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Toolbar, IconButton, type Ed } from "./Toolbar"
@@ -22,6 +22,10 @@ import { InsertDialog, type InsertMode } from "./InsertDialog"
 import { inspectNote, foldedBlocks, parseReference, type Target } from "@/lib/noteDocument"
 import { readPosition, savePosition } from "@/lib/notebook"
 import { noteSession } from "@/lib/noteSessions"
+import { protectChanges } from "@/lib/leaveGuard"
+import { editorSelection, nameSelection, watchNoteComposition } from "@/lib/noteComposition"
+import { cancelledSelection, compositionChanged, isCompositionKey } from "@/lib/noteInput"
+import { saveClock, type NoteSaveStatus } from "@/lib/noteSave"
 import { useUi } from "@/state/ui"
 import { useNotes } from "./useNotes"
 import type { Note } from "@/data/types"
@@ -99,8 +103,14 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
   }, [])
   const [preview, setPreview] = useState<string | null>(null)
   const dirty = useRef(false)
+  const composing = useRef(false)
+  const [choosing, setChoosing] = useState(false)
+  const [receipt, setReceipt] = useState<"written" | "clean" | null>(null)
+  const receiptTimer = useRef<number | undefined>(undefined)
+  const attempt = useRef(0)
 
   const flush = useCallback((leaving = false) => {
+    if (composing.current) return Promise.resolve()
     window.clearTimeout(timer.current)
     if (dirty.current) {
       dirty.current = false
@@ -108,25 +118,87 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
       session.capture({ title: latest.current, blocks })
       if (!leaving) setInfo(inspectNote(blocks))
     }
-    void session.flush()
+    return session.flush()
   }, [editor, session])
-  const update = () => {
+  const saveNow = useCallback(() => {
+    if (composing.current) return
+    const current = ++attempt.current
+    const clean = !dirty.current && session.status.state === "saved"
+    void flush().then(() => {
+      if (current !== attempt.current || session.status.state !== "saved") return
+      window.clearTimeout(receiptTimer.current)
+      setReceipt(clean ? "clean" : "written")
+      receiptTimer.current = window.setTimeout(() => setReceipt(null), 2100)
+    })
+  }, [flush, session])
+  const cancelReceipt = useCallback(() => {
+    attempt.current++
+    window.clearTimeout(receiptTimer.current)
+  }, [])
+  const update = useCallback(() => {
+    if (composing.current) return
+    cancelReceipt()
+    setReceipt(null)
     session.mark()
     dirty.current = true
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => flush(), 600)
-  }
+  }, [cancelReceipt, flush, session])
   useLayoutEffect(() => {
     const area = scroller.current!
     area.scrollTop = readPosition(id)
-    const hide = () => { if (document.hidden) flush() }
+    const stop = watchNoteComposition(area, (field, selected) => {
+      cancelReceipt()
+      setReceipt(null)
+      window.clearTimeout(timer.current)
+      const release = protectChanges("note")
+      // 保留不可变文档引用，正常选字不必每次把整篇笔记转换成块数组。
+      const before = editor.prosemirrorState
+      const previousTitle = latest.current
+      const inTitle = field instanceof HTMLTextAreaElement
+      const restoreTitle = inTitle ? nameSelection(field, selected) : undefined
+      const range = !inTitle && selected ? editorSelection(editor.prosemirrorView) : undefined
+      composing.current = true
+      setChoosing(true)
+      return result => {
+        if (result === "cancelled" && selected) {
+          if (inTitle) {
+            const value = restoreTitle?.()
+            if (value !== undefined) {
+              latest.current = value
+              setTitle(value)
+            }
+          } else {
+            const restore = cancelledSelection(before, editor.prosemirrorState, selected, range)
+            if (restore) editor.prosemirrorView?.dispatch(restore)
+          }
+        }
+        composing.current = false
+        setChoosing(false)
+        if (result !== "interrupted") {
+          // 取消选字且内容未变时不写空版本。选字之前已有的输入仍需继续保存。
+          if (dirty.current || latest.current !== previousTitle ||
+            compositionChanged(before.doc, editor.prosemirrorState.doc, result === "cancelled")) update()
+        } else if (dirty.current) {
+          // 选字被卸载打断时，只提交开始前已经确定的内容。
+          dirty.current = false
+          session.capture({ title: previousTitle, blocks: docToBlocks(before.doc, editor.pmSchema) })
+          void session.flush()
+        }
+        release()
+      }
+    })
+    // 隐藏或切页只提交尚未捕获的新输入。失败的同一稿留给显式重试，避免反复报错。
+    const hide = () => { if (document.hidden && dirty.current) void flush() }
     document.addEventListener("visibilitychange", hide)
     return () => {
+      stop()
+      cancelReceipt()
       document.removeEventListener("visibilitychange", hide)
       savePosition(id, area.scrollTop, true)
-      flush(true)
+      if (dirty.current) void flush(true)
     }
-  }, [id, flush])
+  }, [id, editor, session, flush, cancelReceipt, update])
   useLayoutEffect(() => {
     // 只改变阅读视图，绝不移动或重写块。折叠时停用编辑，避免跨过看不见的段落删除内容。
     if (!hidden.size) return
@@ -139,6 +211,8 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
   const { location, setLocation } = notebook
   useEffect(() => {
     if (!location) return
+    if (reading) { setFolded(new Set()); return }
+    if (scroller.current && scroller.current.parentElement!.clientWidth < 840) setMode(null)
     const frame = requestAnimationFrame(() => {
       const area = scroller.current
       let blockId = location.id
@@ -160,12 +234,24 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
       setLocation(undefined)
     })
     return () => cancelAnimationFrame(frame)
-  }, [location, setLocation, editor])
+  }, [location, setLocation, editor, reading])
+
+  useEffect(() => {
+    // 在富文本编辑器和 WebView 默认的“网页另存为”之前接管，只处理本篇笔记。
+    const save = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "s") return
+      if (e.defaultPrevented || preview || dialog || document.querySelector('[role="dialog"]')) return
+      e.preventDefault()
+      if (!isCompositionKey(e, composing.current) && !e.repeat) saveNow()
+    }
+    window.addEventListener("keydown", save, true)
+    return () => window.removeEventListener("keydown", save, true)
+  }, [saveNow, preview, dialog])
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" && !e.ctrlKey && !e.metaKey) return
-      if (e.isComposing || e.defaultPrevented || preview || dialog || document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]')) return
+      if (isCompositionKey(e, composing.current) || e.defaultPrevented || preview || dialog || document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]')) return
       if (e.key === "Escape") {
         if (find) setFind(null)
         else if (mode && !writing) setMode(null)
@@ -179,12 +265,11 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
         setFind(e.key.toLowerCase()==="h"?"replace":"find")
         document.querySelector<HTMLInputElement>('.note-workspace [role="search"] input')?.select()
       }
-      if (e.key.toLowerCase() === "s") { e.preventDefault(); flush() }
       if (e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); setWriting(!writing) }
     }
     window.addEventListener("keydown", key)
     return () => window.removeEventListener("keydown", key)
-  }, [flush, mode, writing, setWriting, reading, preview, dialog, find])
+  }, [mode, writing, setWriting, reading, preview, dialog, find])
 
   function follow(target: Target) {
     if (target.kind === "record") {
@@ -213,7 +298,8 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
   }
   function recover() {
     if (note.rev <= session.revision) { toast.error("正在等待最新版本，请稍后重试"); return }
-    if (!window.confirm("丢弃本窗口的未保存草稿并载入最新版本？请先复制要保留的内容。")) return
+    if (session.status.state !== "saved" && !window.confirm("丢弃本窗口的未保存草稿并载入最新版本？请先复制要保留的内容。")) return
+    setReceipt(null)
     dirty.current = false
     window.clearTimeout(timer.current)
     session.discard()
@@ -317,7 +403,7 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
             value={title}
             readOnly={reading}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && !reading) {
+              if (e.key === "Enter" && !isCompositionKey(e.nativeEvent, composing.current) && !reading) {
                 e.preventDefault()
                 editor.setTextCursorPosition(editor.document[0], "start")
                 editor.focus()
@@ -343,7 +429,7 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
             if (ref) { e.preventDefault(); e.stopPropagation(); follow(ref) }
           }}
           onKeyDownCapture={(e) => {
-            if (reading || e.nativeEvent.isComposing) return
+            if (reading || isCompositionKey(e.nativeEvent, composing.current)) return
             if (e.key === "[" && !e.ctrlKey && !e.metaKey) {
               const { selection, tr } = editor.prosemirrorState
               if (selection.empty && selection.$from.parent.type.name !== "codeBlock" &&
@@ -392,14 +478,11 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
       {mode && !writing && <NotePanel mode={mode} setMode={setMode} id={id} info={info} folded={folded} hidden={hidden}
         toggle={toggle} top={scroller} jump={jump} follow={follow}/>}
     </div>
-    <footer className="note-status flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 border-t bg-card px-4 py-1 text-meta text-muted-foreground">
-      <span className="tabular-nums">{info.chars} 字 · 约 {readMins} 分钟</span>
-      <span className={cn("inline-flex items-center gap-1.5", (status.state === "conflict" || status.state === "error") && "text-destructive")}>
-        {status.state === "saved" && <Check size={15} className="text-primary"/>}
-        {status.state === "saved" ? "已保存" : status.state === "saving" ? "正在保存…" : status.state === "conflict" ? "版本冲突，请先复制当前修改" : "没保存 · " + status.reason}
-      </span>
-      {status.state === "error" && <button className="underline" onClick={() => flush()}>重试保存</button>}
-      {status.state === "conflict" && <button className="underline" onClick={recover}>载入最新版本</button>}
+    <footer className="note-status flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 border-t bg-card px-4 py-1 text-meta text-muted-foreground">
+      {choosing ? <div role="status" className="note-save px-2" data-state="composing">正在选字，请先确认或取消</div> :
+        <SaveIndicator status={status} receipt={receipt} newer={note.rev > session.revision}
+          save={saveNow} recover={recover}/>}
+      <span className="shrink-0 tabular-nums">{info.chars} 字<span className="note-minutes"> · 约 {readMins} 分钟</span></span>
       {!writing && !reading && <span className="note-hint ml-auto flex items-center gap-4">
         <span><kbd>/</kbd> 命令</span>
         <button className="hover:text-primary" onMouseDown={e => e.preventDefault()} onClick={() => setDialog("link")}><kbd>[[</kbd> 引用</button>
@@ -409,6 +492,47 @@ export function NoteEditor({ note, path }: { note: Note; path: string[] }) {
     {preview && <ImageViewer src={preview} onClose={() => setPreview(null)} />}
     {dialog && <InsertDialog editor={editor as Ed} mode={dialog} close={() => setDialog(null)}/>}
   </>
+}
+
+function SaveIndicator({status, receipt, newer, save, recover}: {
+  status: NoteSaveStatus
+  receipt: "written" | "clean" | null
+  newer: boolean
+  save: () => void
+  recover: () => void
+}) {
+  const clock = saveClock(status.savedAt, new Date())
+  const state = newer && status.state === "saved" ? "newer" : status.state
+  const problem = state === "conflict" || state === "error" || state === "newer"
+  const label = {
+    saved: receipt === "clean" ? "没有新修改" : "已保存",
+    pending: "待保存",
+    saving: "正在保存",
+    newer: "其他窗口有更新",
+    conflict: "版本冲突，请先复制草稿",
+    error: "保存失败 · " + status.reason,
+  }[state]
+  const Icon = problem ? CircleAlert : state === "saving" ? LoaderCircle : state === "pending" ? PencilLine : Check
+  const content = <>
+    <Icon aria-hidden size={16} className={cn("shrink-0", state === "saved" && "text-primary", state === "saving" && "motion-safe:animate-spin")}/>
+    <span>{label}</span>
+    {clock && <time dateTime={status.savedAt} className="whitespace-nowrap tabular-nums">
+      {state !== "saved" && "上次 "}{clock.brief}
+    </time>}
+  </>
+  return <div className="note-save flex min-w-0 flex-wrap items-center gap-x-2" data-state={state}>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {problem ? <span className="inline-flex flex-wrap items-center gap-1.5 text-destructive">{content}</span> :
+        <button type="button" aria-keyshortcuts="Control+s Meta+s" onMouseDown={e => e.preventDefault()} onClick={save}
+          className={cn("inline-flex min-h-8 flex-wrap items-center gap-1.5 rounded-md px-2 font-medium transition-colors hover:bg-accent hover:text-accent-foreground",
+            state === "saved" && receipt && "bg-accent text-accent-foreground")}
+          title={(clock ? "上次保存于 " + clock.full + " · " : "") + "立即保存 (Ctrl+S)"}>
+          {content}
+        </button>}
+    </div>
+    {state === "error" && <button className="font-medium text-primary underline" onClick={save}>重试保存</button>}
+    {(state === "conflict" || state === "newer") && <button className="font-medium text-primary underline" onClick={recover}>载入最新版本</button>}
+  </div>
 }
 
 // 拖动时只更新纸张预览，放开鼠标再记住宽度，避免逐帧写桌面配置。

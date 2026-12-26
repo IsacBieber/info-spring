@@ -108,6 +108,28 @@ internal static class Smoke
                     await web.ExecuteScriptAsync("Array.from(document.querySelectorAll('main button')).find(b=>b.innerText==='新建笔记').click()");
                     await Until(async () => await web.ExecuteScriptAsync("!!document.getElementById('note-title')") == "true",
                         "authenticated note creation failed");
+                    await web.ExecuteScriptAsync("(()=>{const t=document.getElementById('note-title'); " +
+                        "Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,'桌面保存测试'); " +
+                        "t.dispatchEvent(new Event('input',{bubbles:true})); " +
+                        "window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,cancelable:true}))})()");
+                    await Until(async () => await web.ExecuteScriptAsync(
+                        "!!document.querySelector('.note-save[data-state=saved] time[datetime]') && document.getElementById('note-title').value==='桌面保存测试'") == "true",
+                        "missing save receipt");
+                    await web.ExecuteScriptAsync("window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,cancelable:true}))");
+                    await Until(async () => await web.ExecuteScriptAsync("document.querySelector('.note-save').innerText.includes('没有新修改')") == "true",
+                        "missing no-change receipt");
+                    Require(await window.Saved(), "clean receipt must not block exit");
+                    await web.ExecuteScriptAsync("document.querySelector('aside button[aria-label=搜索]').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('.spring-search [cmdk-input]')") == "true",
+                        "search dialog");
+                    await web.ExecuteScriptAsync("(()=>{const q=document.querySelector('.spring-search [cmdk-input]'); " +
+                        "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(q,'桌面保存测试'); " +
+                        "q.dispatchEvent(new Event('input',{bubbles:true}))})()");
+                    await Until(async () => await web.ExecuteScriptAsync(
+                        "document.querySelector('.search-hit mark')?.textContent==='桌面保存测试'") == "true", "saved title not indexed");
+                    await web.ExecuteScriptAsync("document.querySelector('.search-hit').click()");
+                    await Until(async () => await web.ExecuteScriptAsync("!document.querySelector('.spring-search')") == "true", "search selection");
+                    Console.WriteLine("Desktop Ctrl+S, timestamp, no-change confirmation and search OK");
                     await web.ExecuteScriptAsync("document.querySelector('button[aria-label=置顶收藏]').click()");
                     await Until(async () => await web.ExecuteScriptAsync("!!document.querySelector('button[aria-label=取消置顶]')") == "true" &&
                         NotebookPreferences.Read(Path.Combine(temp, "profile")).Contains("note1"), "desktop notebook pin");
@@ -157,7 +179,7 @@ internal static class Smoke
                     Require(await web.ExecuteScriptAsync("window.__smoke") == "42", "lost page state");
                     Require(first.Matches(local.ReadLock()), "backend changed on reopen");
                     await web.ExecuteScriptAsync("let n=document.createElement('input'); n.id='note-title'; document.body.append(n); " +
-                        "setTimeout(()=>{let f=document.createElement('footer');f.innerHTML='<span>已保存</span>';document.body.append(f)},650)");
+                        "setTimeout(()=>{let f=document.createElement('footer');f.innerHTML='<div class=note-save data-state=saved></div>';document.body.append(f)},650)");
                     elapsed.Restart();
                     Require(await window.Saved() && elapsed.ElapsedMilliseconds >= 450, "note debounce");
                     await web.ExecuteScriptAsync("n.remove()");

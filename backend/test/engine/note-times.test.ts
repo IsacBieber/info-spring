@@ -3,7 +3,39 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { NewEvent } from "../../../shared/schema/events";
 import { Ledger } from "../../src/persist/ledger";
-import { openTempStore } from "../support/helpers";
+import { asUser, openTempStore } from "../support/helpers";
+import { snapshot } from "../../src/ops/web";
+import { createNote, moveNote, saveNote, trashNote } from "../../src/ops/notes";
+
+test("保存回执和重开笔记显示同一版本的事件时间，移动、恢复和系统时钟回拨不影响它", () => {
+  const { store, cleanup } = openTempStore();
+  try {
+    const first = "2026-11-21T10:10:20Z", second = "2026-11-20T21:15:07Z", moved = "2026-11-22T10:00:00Z";
+    const note = createNote(asUser(store, first), { folderId: "", title: "计划" });
+    if (!note.ok) throw Error("创建失败");
+    expect(note).toMatchObject({ saved_at: first, rev: 0 });
+    const input = { noteId: note.id, baseRev: 0, blocks: [] };
+    expect(saveNote(asUser(store, second), input)).toMatchObject({ ok: true, saved_at: second, rev: 1 });
+    expect(saveNote(asUser(store, moved), input).ok).toBe(false);
+    const user = asUser(store, moved);
+    moveNote(user, note.id, "");
+    trashNote(user, note.id, true);
+    trashNote(user, note.id, false);
+    const check = () => expect(snapshot(user).notes[0]).toMatchObject({ saved_at: second, updated_at: moved, rev: 1 });
+    check();
+    // 旧版快照缺少正文时间，恢复时只查一次事件，不取时间戳最大的那版。
+    delete store.state.notes.get(note.id)!.savedAt;
+    store.snapshot();
+    store.reload();
+    check();
+    const third = "2026-11-23T00:00:00Z";
+    saveNote(asUser(store, third), { ...input, baseRev: 1 });
+    store.snapshot();
+    store.reload();
+    expect(snapshot(user).notes[0]).toMatchObject({ saved_at: third, rev: 2 });
+    expect(store.verify().ok).toBe(true);
+  } finally { cleanup(); }
+});
 
 test("笔记更新时间按笔记编号分组：第十二次保存不能回退到第九次", () => {
   const ledger = Ledger.open(":memory:");

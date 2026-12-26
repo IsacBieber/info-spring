@@ -11,12 +11,20 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Library } from "../engine/library";
-import { prepareQuery, semanticStatus } from "../search/semantic";
+import { prepareQuery, scheduleSemanticSync, semanticStatus } from "../search/semantic";
+import { wantsVectors } from "../search/query";
 import type { Entry } from "../ops/context";
 import { configPath, readSavedHome, readTheme, writeSavedHome, writeTheme, type Theme } from "./config";
 import { dispatch, type Call, type DispatchResult } from "./dispatch";
 import { checkHome, listDirs, makeDir } from "./fs-browse";
 import { hasWeb, webFile } from "./web-files";
+import { SearchInputSchema } from "./schemas";
+
+/** 参数错误仍由 dispatch 统一报告。无效查询、原句、关键词和明确的标识符都不阻塞编码队列。 */
+async function prepareSearch(library: Library, input: unknown) {
+  const parsed = SearchInputSchema.safeParse(input);
+  if (parsed.success && wantsVectors(parsed.data.query, parsed.data.mode)) await prepareQuery(library, parsed.data.query);
+}
 
 export interface ServiceInfo {
   readonly pid: number;
@@ -67,8 +75,15 @@ const WEB_READS: Readonly<Record<string, (url: URL) => { op: string; input: Reco
   "/api/trees": () => ({ op: "trees", input: {} }),
   "/api/path": (url) => ({ op: "path", input: { root: url.searchParams.get("root") ?? "", from: Number(url.searchParams.get("from") ?? 0), max_chars: Number(url.searchParams.get("max_chars") ?? 20_000) } }),
   "/api/read": (url) => ({ op: "read", input: { ids: (url.searchParams.get("ids") ?? "").split(",").filter((id) => id.length > 0), include_sources: url.searchParams.get("sources") === "1" } }),
-  "/api/search": (url) => ({ op: "search", input: { query: url.searchParams.get("q") ?? "" } }),
+  "/api/search": ({ searchParams: p }) => ({ op: "search", input: {
+    query: p.get("q") ?? "",
+    ...(p.has("kind") ? { kind: p.get("kind") } : {}),
+    ...(p.has("mode") ? { mode: p.get("mode") } : {}),
+    ...(p.has("limit") ? { limit: Number(p.get("limit")) } : {}),
+  } }),
+  "/api/source": (url) => ({ op: "source", input: { id: url.searchParams.get("id") ?? "" } }),
   "/api/notes": () => ({ op: "note", input: {} }),
+  "/api/notes/related": (url) => ({ op: "note_related", input: { note_id: url.searchParams.get("note_id") ?? "" } }),
   "/api/queue": () => ({ op: "review_queue", input: {} }),
   "/api/timeline": () => ({ op: "timeline", input: {} }),
   "/api/snapshot": () => ({ op: "snapshot", input: {} }),
@@ -110,7 +125,10 @@ export function startService(library: Library, home: string, options: ServiceOpt
   };
   const run = (call: Omit<Call, "at">): DispatchResult => {
     const result = dispatch(library, { ...call, at: clock() });
-    if (library.state.seq > published) publish();
+    if (library.state.seq > published) {
+      publish();
+      scheduleSemanticSync(library);
+    }
     // 写入被拦下（要问你、或被拒）时库里没有新事件，但首页的“最近归档”变了：也推一条让网页重取
     else if (call.op === "commit") for (const client of clients) client.push(`data: ${JSON.stringify({ type: "commit_not_written" })}\n\n`);
     return result;
@@ -165,7 +183,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
         const entry: Entry = body.entry === "cli" ? "cli" : "mcp";
         const actor = typeof body.actor === "string" && body.actor.startsWith("agent:") ? body.actor : "agent:";
         const input = (body.input as Record<string, unknown> | undefined) ?? {};
-        if (body.op === "search" && typeof input["query"] === "string") await prepareQuery(library, input["query"]);
+        if (body.op === "search") await prepareSearch(library, input);
         return Response.json(run({ op: String(body.op ?? ""), input, actor, entry, reviewSession: typeof body.session === "string" ? body.session : null }));
       }
       if (url.pathname === "/api/health") return Response.json({ ok: true, seq: library.state.seq, search: semanticStatus(library) });
@@ -204,7 +222,7 @@ export function startService(library: Library, home: string, options: ServiceOpt
       const read = WEB_READS[url.pathname];
       if (read !== undefined && request.method === "GET") {
         const call = read(url);
-        if (call.op === "search" && typeof call.input["query"] === "string") await prepareQuery(library, call.input["query"]);
+        if (call.op === "search") await prepareSearch(library, call.input);
         return Response.json(run({ ...call, actor: "user", entry: "web" }));
       }
       if (url.pathname === "/api/op" && request.method === "POST") {

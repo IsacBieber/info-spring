@@ -206,8 +206,9 @@ internal sealed class SpringWindow : Form
     internal async Task<bool> Saved()
     {
         if (web == null || web.CoreWebView2 == null) return true;
+        // 按 Ctrl+S 后短暂显示“没有新修改”。退出判断只看保存状态，不能依赖界面文案。
         const string check = "!document.documentElement.hasAttribute('data-note-pending') && !document.querySelector('[data-review-dirty=true]') && (!document.querySelector('#note-title') || " +
-            "Array.from(document.querySelectorAll('footer span')).some(x => x.textContent === '已保存'))";
+            "!!document.querySelector('footer .note-save:is([data-state=saved],[data-state=newer])'))";
         try
         {
             for (int i = 0; i < 8; ++i)

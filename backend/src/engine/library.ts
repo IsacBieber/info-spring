@@ -95,6 +95,10 @@ export class Library {
     const snapshot = this.ledger.snapshotAtOrBefore(beforeSeq);
     const start = snapshot === null ? createState() : restoreState(snapshot.state, (id) => this.ledger.sourceText(id) ?? "", { deferTextIndexes: true });
     const state = this.replayFrom(start, this.ledger.voided());
+    if (snapshot && [...state.notes.values()].some(note => note.savedAt === undefined)) {
+      const saved = this.ledger.noteSavedTimes(state.seq);
+      for (const note of state.notes.values()) note.savedAt ??= saved.get(note.id) ?? "";
+    }
     // 只有要接着读写的状态需要检索索引。全量自检比较所有派生表，摘要不读取检索索引。
     buildTextIndexes(state);
     return state;

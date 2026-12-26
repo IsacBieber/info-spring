@@ -3,6 +3,7 @@
  * 只有你在网页上写笔记；Agent 只读（note 工具）。
  */
 import type { NewEvent } from "../../../shared/schema/events";
+import { requestFingerprint } from "../../../shared/text";
 import type { OpContext } from "./context";
 
 interface Block {
@@ -71,15 +72,61 @@ export function blocksToPlainText(blocks: unknown): string {
   return lines.join("\n");
 }
 
-export type NoteResult = { readonly ok: true; readonly id: string } | { readonly ok: false; readonly error: { readonly code: string; readonly reason: string } };
+type NoteReceipt = { ok: true; id: string; saved_at: string; rev: number; request_id: string };
+export type NoteResult =
+  | { readonly ok: true; readonly id: string; readonly saved_at?: string; readonly rev?: number; readonly request_id?: string }
+  | { readonly ok: false; readonly error: { readonly code: string; readonly reason: string }; readonly confirmed?: NoteReceipt };
 
-function write(ctx: OpContext, event: NewEvent, id: string): NoteResult {
-  ctx.library.write([event]);
+function write(ctx: OpContext, event: NewEvent, id: string, initialBlocks?: unknown[]): NoteResult {
+  const events = [event];
+  // 带正文的新建仍使用原来的两个事件，但在同一事务里完成，不暴露可被抢先编辑的空白版本。
+  if (event.type === "note_created" && initialBlocks?.length) {
+    events.push({ type: "note_saved", actor: event.actor, at: event.at, payload: { note_id: id, base_rev: 0, blocks: initialBlocks } });
+  }
+  ctx.library.write(events);
+  if (event.type === "note_saved" || event.type === "note_created") {
+    const note = ctx.library.state.notes.get(id)!;
+    return { ok: true, id, saved_at: event.at, rev: note.rev };
+  }
   return { ok: true, id };
 }
 
 function fail(code: string, reason: string): NoteResult {
   return { ok: false, error: { code, reason } };
+}
+
+/** 网页重试只认本次请求的持久回执。回执和事件一起提交，不在响应表里重复存笔记内容。 */
+function withReceipt(
+  ctx: OpContext, kind: "create" | "save", input: { requestId?: unknown; noteId?: string; baseRev?: number },
+  run: () => NoteResult,
+): NoteResult {
+  const { requestId } = input;
+  if (requestId === undefined) return run();
+  if (typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(requestId)) return fail("FORMAT_INVALID", "笔记请求编号无效");
+  const key = "web:note:" + kind + ":" + requestId;
+  const fingerprint = requestFingerprint({ kind, input });
+  const cached = ctx.library.ledger.findResponse(key);
+  if (cached) {
+    const previous = JSON.parse(cached.result) as NoteReceipt;
+    const note = ctx.library.state.notes.get(previous.id);
+    if (previous.request_id !== requestId || (kind === "save" && (input.noteId !== previous.id || input.baseRev !== previous.rev - 1))) {
+      return fail("IDEMPOTENCY_CONFLICT", "请求编号已用于另一笔操作");
+    }
+    if (!note || note.trashed) return fail("NOT_FOUND", "笔记不存在或已移到回收站");
+    // 新建回执只用于定位原笔记，不得再次写入模板。保存回执还必须证明当前版本没变。
+    if (kind === "save" && note.rev !== previous.rev) return fail("STALE_READ", "保存后笔记又有更新，请先核对最新版本");
+    if (cached.fingerprint === fingerprint) return previous;
+    // 只证明上一稿已送达。本次有新内容，仍须以已确认的版本重新提交。
+    if (kind === "save") return { ok: false, error: { code: "IDEMPOTENCY_CONFLICT", reason: "上一稿已保存，请基于确认版本提交新稿" }, confirmed: previous };
+    return fail("IDEMPOTENCY_CONFLICT", "同一创建请求不能用于不同的笔记");
+  }
+  return ctx.library.atomically(() => {
+    const result = run();
+    if (!result.ok) return result;
+    const receipt: NoteReceipt = { ok: true, id: result.id, rev: result.rev!, saved_at: result.saved_at!, request_id: requestId };
+    ctx.library.ledger.saveResponse(key, fingerprint, receipt, ctx.library.state.seq);
+    return receipt;
+  });
 }
 
 export function createFolder(ctx: OpContext, input: { name: string; parentId: string | null }): NoteResult {
@@ -113,18 +160,23 @@ export function deleteFolder(ctx: OpContext, folderId: string): NoteResult {
   return write(ctx, { type: "folder_deleted", actor: ctx.actor, at: ctx.at, payload: { folder_id: folderId } }, folderId);
 }
 
-export function createNote(ctx: OpContext, input: { folderId: string; title: string }): NoteResult {
-  if (!folderExists(ctx, input.folderId)) return fail("NOT_FOUND", "文件夹不存在");
-  const id = `note${ctx.library.ledger.nextCounter("seq.note")}`;
-  return write(ctx, { type: "note_created", actor: ctx.actor, at: ctx.at, payload: { note_id: id, folder_id: input.folderId, title: input.title } }, id);
+export function createNote(ctx: OpContext, input: { folderId: string; title: string; requestId?: unknown; blocks?: unknown[] }): NoteResult {
+  return withReceipt(ctx, "create", input, () => {
+    if (!folderExists(ctx, input.folderId)) return fail("NOT_FOUND", "文件夹不存在");
+    const id = `note${ctx.library.ledger.nextCounter("seq.note")}`;
+    return write(ctx, { type: "note_created", actor: ctx.actor, at: ctx.at, payload: { note_id: id, folder_id: input.folderId, title: input.title } }, id, input.blocks);
+  });
 }
 
 /** 保存带“基于第几版”；两处同时改了同一篇，后保存的收到冲突提示，不静默覆盖（I4）。 */
-export function saveNote(ctx: OpContext, input: { noteId: string; baseRev: number; blocks: unknown[]; title?: string }): NoteResult {
+export function saveNote(ctx: OpContext, input: { noteId: string; baseRev: number; blocks: unknown[]; title?: string; requestId?: unknown }): NoteResult {
   const note = ctx.library.state.notes.get(input.noteId);
   if (note === undefined) return fail("NOT_FOUND", "笔记不存在");
-  if (note.rev !== input.baseRev) return fail("STALE_READ", `笔记已被改过（当前第 ${note.rev} 版，你基于第 ${input.baseRev} 版）`);
-  return write(ctx, { type: "note_saved", actor: ctx.actor, at: ctx.at, payload: { note_id: input.noteId, base_rev: input.baseRev, blocks: input.blocks, ...(input.title === undefined ? {} : { title: input.title }) } }, input.noteId);
+  if (note.trashed) return fail("NOT_FOUND", "笔记已移到回收站，请恢复后再保存");
+  return withReceipt(ctx, "save", input, () => {
+    if (note.rev !== input.baseRev) return fail("STALE_READ", `笔记已被改过（当前第 ${note.rev} 版，你基于第 ${input.baseRev} 版）`);
+    return write(ctx, { type: "note_saved", actor: ctx.actor, at: ctx.at, payload: { note_id: input.noteId, base_rev: input.baseRev, blocks: input.blocks, ...(input.title === undefined ? {} : { title: input.title }) } }, input.noteId);
+  });
 }
 
 export function moveNote(ctx: OpContext, noteId: string, folderId: string): NoteResult {

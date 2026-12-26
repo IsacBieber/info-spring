@@ -14,7 +14,7 @@ import { folderAndDescendants, folderLabel, useNotes } from "@/pages/notes/useNo
 // 文件夹的新建、改名、移动、删除都在行的“⋯”或右键菜单里；笔记和文件夹都能拖。
 export function NotesPane() {
   const n = useNotes()
-  const { notebook } = useUi()
+  const { notebook, setSearch } = useUi()
   const { noteLinks } = useData()
   const editing = !!n.note && !notebook.view
   const remaining = Array.from(noteLinks.info.values()).reduce((n, info) => n + info.tasks.filter(t => !t.checked).length, 0)
@@ -112,7 +112,11 @@ export function NotesPane() {
         </button>
         <label className="flex items-center gap-2 rounded-lg border bg-card px-2.5 text-muted-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
           <Search size={15}/>
-          <input aria-label="筛选标题和正文" className="h-9 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选侧栏笔记" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery("") } }}/>
+          <input aria-label="筛选标题和正文" className="h-9 min-w-0 flex-1 text-list text-foreground outline-none" placeholder="筛选侧栏笔记" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === "Escape" && query) { e.stopPropagation(); setQuery("") }
+            if (e.key === "Enter" && term) { e.preventDefault(); setSearch({ notes: query.trim() }) }
+          }}/>
           {query && <button aria-label="清空筛选" onClick={() => setQuery("")}><X size={14}/></button>}
         </label>
       </div>
@@ -120,7 +124,10 @@ export function NotesPane() {
       {/* 点空白处取消选中文件夹 */}
       <nav className="min-h-0 flex-1 overflow-auto px-3 pt-4 pb-3" onClick={(e) => e.target === e.currentTarget && n.selectFolder(null)}>
         {term ? <>
-          <div className="px-2 pb-1 text-meta text-muted-foreground">{matches.length} 篇匹配</div>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1 px-2 text-meta text-muted-foreground">
+            {matches.length} 篇匹配
+            <button className="rounded px-1 py-0.5 text-primary hover:bg-accent" onClick={() => setSearch({ notes: query.trim() })}>搜全部笔记 ↵</button>
+          </div>
           {matches.map(note => <NoteRow key={note.id} note={note} a={actions}/>)}
         </> : <>
         {pinned.length > 0 && <>

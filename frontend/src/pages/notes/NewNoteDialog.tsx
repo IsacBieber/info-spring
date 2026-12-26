@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { BlockNoteEditor } from "@blocknote/core"
 import { BookOpen, CalendarRange, FileUp, FlaskConical, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -7,6 +7,9 @@ import { noteSchema } from "@/lib/noteSchema"
 import { inspectNote } from "@/lib/noteDocument"
 import { copyBlocks, splitImport, templates } from "@/lib/noteTemplates"
 import { hasLocalDraft } from "@/lib/noteSessions"
+import { protectChanges } from "@/lib/leaveGuard"
+import { useNoteNameInput } from "@/lib/noteComposition"
+import { isCompositionKey } from "@/lib/noteInput"
 import { useUi } from "@/state/ui"
 import { folderLabel, useNotes } from "./useNotes"
 
@@ -27,6 +30,10 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const sourceNote = notes.find((n) => n.id === source)
+  // 同一次提交发生断线时保留生成的块 ID，避免重试时把同一篇正文当作新笔记。
+  const prepared = useRef<unknown[] | undefined>(undefined)
+  const sourceRev = mode === "copy" ? sourceNote?.rev : undefined
+  useEffect(() => { prepared.current = undefined }, [mode, template, source, sourceRev, reset, input])
   const suggested =
     mode === "templates"
       ? templates[template].title
@@ -34,8 +41,21 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
         ? (sourceNote?.title || "无标题笔记") + " · 副本"
         : (input?.title ?? "")
   const [title, setTitle] = useState<string>()
+  const { ref: titleRef, choosing } = useNoteNameInput(setTitle)
+  const [delivery, setDelivery] = useState<"draft" | "unconfirmed" | "confirmed">("draft")
+  // 浏览模板本身不产生草稿。写入确认后不必等列表刷新。
+  const titleChanged = title !== undefined && title !== suggested
+  const dirty = delivery !== "confirmed" && (delivery === "unconfirmed" || titleChanged || (mode === "import" && !!input))
+  useLayoutEffect(() => {
+    if (dirty) return protectChanges("note")
+  }, [dirty])
   const fileRef = useRef<HTMLInputElement>(null)
   const close = () => notebook.setComposer(null)
+  const cancel = () => {
+    if (busy) return
+    if (titleChanged && !window.confirm("新建笔记的标题还没有确认保存，放弃这次填写吗？")) return
+    close()
+  }
 
   async function load(selected?: File) {
     if (!selected) return
@@ -61,7 +81,7 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
   }
 
   async function submit() {
-    if (busy) return
+    if (busy || choosing) return
     setError("")
     setBusy(true)
     try {
@@ -75,11 +95,12 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
           setError("来源有未保存的修改，请先完成保存")
           return
         }
-        blocks = copyBlocks(sourceNote.blocks, reset)
-      } else if (mode === "templates") blocks = copyBlocks(templates[template].blocks, false)
+        blocks = prepared.current ?? copyBlocks(sourceNote.blocks, reset)
+      } else if (mode === "templates") blocks = prepared.current ?? copyBlocks(templates[template].blocks, false)
       else {
         if (!input) return
-        if (input.markdown) {
+        if (prepared.current) blocks = prepared.current
+        else if (input.markdown) {
           const parser = BlockNoteEditor.create({ schema: noteSchema, _headless: true })
           blocks = await parser.tryParseMarkdownToBlocks(input.body)
         } else
@@ -88,7 +109,10 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
             false,
           )
       }
-      if (await create(folder || null, { title: (title ?? suggested).trim(), blocks })) close()
+      prepared.current = blocks
+      setDelivery("unconfirmed")
+      const draft = { title: (title ?? suggested).trim(), blocks }
+      if (await create(folder || null, draft, () => setDelivery("confirmed"))) close()
     } catch {
       setError("无法创建这篇笔记，请检查来源内容后重试")
     } finally {
@@ -99,10 +123,11 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
     <Dialog
       open
       onOpenChange={(o) => {
-        if (!o && !busy) close()
+        if (!o) cancel()
       }}
     >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[570px]" showCloseButton={!busy}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[570px]" showCloseButton={!busy}
+        onEscapeKeyDown={e => { if (isCompositionKey(e, choosing)) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>新建笔记</DialogTitle>
           <DialogDescription>选择起点，创建一篇独立的笔记。原笔记和文件会保留。</DialogDescription>
@@ -205,6 +230,7 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
           <label className="block space-y-1 text-meta text-muted-foreground">
             <span>标题</span>
             <input
+              ref={titleRef}
               className={field}
               value={title ?? suggested}
               placeholder="无标题笔记"
@@ -228,14 +254,14 @@ export function NewNoteDialog({ initial }: { initial: Mode }) {
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={close}>
+            <Button variant="ghost" onClick={cancel}>
               取消
             </Button>
             <Button
-              disabled={busy || (mode === "copy" && !sourceNote) || (mode === "import" && !input)}
+              disabled={busy || choosing || (mode === "copy" && !sourceNote) || (mode === "import" && !input)}
               onClick={() => void submit()}
             >
-              {busy ? "正在创建…" : "创建并打开"}
+              {busy ? "正在创建…" : choosing ? "请先确认或取消选字" : "创建并打开"}
             </Button>
           </div>
         </fieldset>

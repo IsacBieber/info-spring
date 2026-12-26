@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react"
 import { toast } from "sonner"
 import type { Folder } from "@/data/types"
 import { seedNote, hasLocalDraft } from "@/lib/noteSessions"
@@ -42,6 +43,11 @@ export function useNotes() {
   const { currentNote, setCurrentNote, noteFolder, setNoteFolder, notebook, setDrawerOpen } = useUi()
   const note = notes.find((n) => n.id === currentNote)
   const target = noteFolder !== null && folders.some((f) => f.id === noteFolder) ? noteFolder : null
+  const creating = useRef<{ folderId: string | null; title: string; blocks?: unknown[]; key: string; busy: boolean; open: boolean } | null>(null)
+  useLayoutEffect(() => () => {
+    // 等待期间已切页时，迟到的新建结果不能把用户拉回去。
+    if (creating.current) creating.current.open = false
+  }, [currentNote])
 
   const run = async (name: string, input: Record<string, unknown>) => {
     const result = await op<{ ok: boolean; id: string }>(name, input)
@@ -58,15 +64,42 @@ export function useNotes() {
     const opened = notes.find((n) => n.id === id)
     if (opened) setNoteFolder(opened.folderId)
   }
-  const create = async (folderId: string | null = target, draft?: NoteDraft) => {
-    const result = await op<{ id: string }>("note_create", { folder_id: folderId ?? "", title: draft?.title ?? "" })
-    if (!result.ok) { toast.error(reasonOf(result)); return false }
-    const { id } = result.result
-    if (draft?.blocks.length) await seedNote(id, draft.title, draft.blocks)
-    await refresh()
-    setCurrentNote(id)
-    setNoteFolder(folderId)
-    return true
+  const create = async (folderId: string | null = target, draft?: NoteDraft, onConfirmed?: () => void) => {
+    // 同一入口重试未确认的创建时沿用编号。确认后的下一次创建即使同名也独立。
+    const title = draft?.title ?? ""
+    const last = creating.current
+    if (last?.busy) return false
+    const blocks = draft?.blocks
+    const retry = last && last.folderId === folderId && last.title === title &&
+      (last.blocks === blocks || JSON.stringify(last.blocks) === JSON.stringify(blocks))
+    const key = retry ? last.key : crypto.randomUUID()
+    const request = { folderId, title, blocks, key, busy: true, open: true }
+    creating.current = request
+    try {
+      const result = await op<{ id: string; request_id?: string; rev?: number }>("note_create", {
+        folder_id: folderId ?? "", title, blocks, request_id: key,
+      })
+      if (!result.ok || !result.result?.id || (result.result.request_id && result.result.request_id !== key)) {
+        toast.error(result.ok ? "新建回执与请求不符，请重试" : reasonOf(result))
+        return false
+      }
+      const { id, rev } = result.result
+      // 旧后台只创建标题。新后台已在同一事务内保存初始内容，重放回执也不重复写。
+      if (blocks?.length && !rev && !await seedNote(id, title, blocks)) {
+        toast.error("这篇笔记已有本地修改，已保留你的草稿，未写入初始内容")
+      }
+      // 写入已确认。列表刷新可能还要等，不能让它延长表单的离开提醒。
+      onConfirmed?.()
+      await refresh()
+      creating.current = null
+      if (request.open) {
+        setCurrentNote(id)
+        setNoteFolder(folderId)
+      }
+      return true
+    } finally {
+      request.busy = false
+    }
   }
   const show = (view: "all" | "tasks" | "trash") => {
     setDrawerOpen(false)
